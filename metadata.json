@@ -1,0 +1,6 @@
+{
+  "name": "MiGestor",
+  "description": "Administrador de archivos seguro con bóveda privada, bloqueo por carpeta, papelera protegida, compresión ZIP, envío rápido entre apps y comprobador de actualizaciones.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

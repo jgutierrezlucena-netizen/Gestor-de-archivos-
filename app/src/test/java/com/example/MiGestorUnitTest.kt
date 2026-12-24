@@ -1,0 +1,307 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AppDatabase
+import com.example.data.model.AccentPalette
+import com.example.data.model.AuthMethod
+import com.example.data.model.ColorTag
+import com.example.data.model.SecuritySettings
+import com.example.services.AuthService
+import com.example.services.CredentialVerifyResult
+import com.example.services.CryptoService
+import com.example.services.FileService
+import com.example.services.UpdateService
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class MiGestorUnitTest {
+
+    @Test
+    fun `sha256 global and folder credentials verify accurately`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val auth = AuthService(context, db.folderLockDao())
+
+        auth.setGlobalCredential("2580", AuthMethod.PIN_4)
+        assertTrue(auth.verifyGlobalCredential("2580"))
+        assertFalse(auth.verifyGlobalCredential("1234"))
+
+        auth.setFolderCustomCredential("folder_1", "MiClave99", AuthMethod.PASSWORD)
+        assertTrue(auth.verifyFolderCredential("folder_1", "MiClave99"))
+        assertFalse(auth.verifyFolderCredential("folder_1", "2580"))
+    }
+
+    @Test
+    fun `progressive lockout triggers after 5 attempts and panic pin returns decoy result`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val auth = AuthService(context, db.folderLockDao())
+
+        auth.resetLockout()
+        auth.setGlobalCredential("1111", AuthMethod.PIN_4)
+        auth.setPanicCredential("9999", AuthMethod.PIN_4)
+
+        assertEquals(CredentialVerifyResult.SUCCESS_REAL, auth.verifyGlobalOrPanic("1111"))
+        assertEquals(CredentialVerifyResult.SUCCESS_PANIC, auth.verifyGlobalOrPanic("9999"))
+        assertEquals(CredentialVerifyResult.INVALID, auth.verifyGlobalOrPanic("0000"))
+
+        val t0 = 1_000_000L
+        repeat(4) { idx ->
+            val st = auth.recordFailedAttempt(nowMs = t0)
+            assertEquals(idx + 1, st.failedAttempts)
+            assertEquals(0L, st.lockoutUntilMs)
+        }
+        // 5th attempt -> 30s (Level 1)
+        val lock1 = auth.recordFailedAttempt(nowMs = t0)
+        assertEquals(1, lock1.lockoutLevel)
+        assertEquals(t0 + 30_000L, lock1.lockoutUntilMs)
+
+        // Next 5 attempts after expiry -> 120s (Level 2)
+        val t1 = t0 + 40_000L
+        repeat(4) { auth.recordFailedAttempt(nowMs = t1) }
+        val lock2 = auth.recordFailedAttempt(nowMs = t1)
+        assertEquals(2, lock2.lockoutLevel)
+        assertEquals(t1 + 120_000L, lock2.lockoutUntilMs)
+
+        // Next 5 attempts after expiry -> 600s (Level 3)
+        val t2 = t1 + 150_000L
+        repeat(4) { auth.recordFailedAttempt(nowMs = t2) }
+        val lock3 = auth.recordFailedAttempt(nowMs = t2)
+        assertEquals(3, lock3.lockoutLevel)
+        assertEquals(t2 + 600_000L, lock3.lockoutUntilMs)
+
+        auth.resetLockout()
+    }
+
+    @Test
+    fun `crypto service aes256gcm encrypts decrypts and detects tampering`() {
+        val secretPayload = "Contenido confidencial de MiGestor E2EE".toByteArray(Charsets.UTF_8)
+        val encrypted = CryptoService.encryptPackage(CryptoService.MAGIC_MGENC, secretPayload, "ClaveFuerte#2026")
+        assertEquals(CryptoService.MAGIC_MGENC, CryptoService.isEncryptedMagic(encrypted))
+
+        val decrypted = CryptoService.decryptPackage(CryptoService.MAGIC_MGENC, encrypted, "ClaveFuerte#2026")
+        assertArrayEquals(secretPayload, decrypted)
+
+        // Tamper ciphertext byte -> GCM tag check must fail
+        val tampered = encrypted.copyOf()
+        tampered[tampered.lastIndex] = (tampered[tampered.lastIndex].toInt() xor 0xFF).toByte()
+        val tamperedRes = runCatching {
+            CryptoService.decryptPackage(CryptoService.MAGIC_MGENC, tampered, "ClaveFuerte#2026")
+        }
+        assertTrue(tamperedRes.isFailure)
+    }
+
+    @Test
+    fun `seed files zip compress extract and secure wipe work`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val fileService = FileService(context, db.fileItemDao())
+
+        fileService.ensureSeeded()
+        val seeded = db.fileItemDao().getAllNow()
+        assertTrue(seeded.isNotEmpty())
+
+        val doc = seeded.first { !it.isFolder && !it.inVault }
+        val zipRes = fileService.compressToZip(listOf(doc.id), "prueba_unit.zip", doc.parentId, false)
+        assertTrue(zipRes.isSuccess)
+        val zipEntity = zipRes.getOrThrow()
+        assertTrue(File(zipEntity.diskPath!!).exists())
+
+        val extractRes = fileService.extractZip(zipEntity.id)
+        assertTrue(extractRes.isSuccess)
+
+        val tempFile = File(context.cacheDir, "wipe_target.bin")
+        tempFile.writeBytes(ByteArray(2048) { 0x5A })
+        assertTrue(fileService.secureWipeAndDelete(tempFile))
+        assertFalse(tempFile.exists())
+    }
+
+    @Test
+    fun `duplicate scanner backup mgbak and integrity check work end to end`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val fileService = FileService(context, db.fileItemDao())
+
+        fileService.ensureSeeded()
+
+        // Create two identical text files to verify SHA-256 duplicate detection
+        val dup1 = fileService.createOrUpdateTextFile(null, "dup_a.txt", "Mismo contenido SHA-256", null, false)
+        fileService.createOrUpdateTextFile(null, "dup_b.txt", "Mismo contenido SHA-256", null, false)
+
+        val scan = fileService.scanCleanupCandidates(10L * 1024 * 1024)
+        assertTrue(scan.duplicateGroups.any { group -> group.items.any { it.id == dup1.id } })
+
+        // Favorite + ColorTag + Encrypted .mgenc + Integrity
+        fileService.toggleFavorite(dup1.id)
+        fileService.setColorTag(dup1.id, ColorTag.TRABAJO)
+        val pkg = fileService.encryptFileToMgenc(dup1.id, "Secret123").getOrThrow()
+        val okCheck = fileService.verifyFileIntegrity(pkg, "Secret123")
+        assertTrue(okCheck.isValid)
+        assertEquals(true, okCheck.gcmVerified)
+
+        val badCheck = fileService.verifyFileIntegrity(pkg, "WrongPass")
+        assertFalse(badCheck.isValid)
+        assertEquals(false, badCheck.gcmVerified)
+
+        // Encrypted .mgbak export & restore
+        val backupEntry = fileService.exportEncryptedBackup("BackupPass!", SecuritySettings()).getOrThrow()
+        val restoreRes = fileService.restoreEncryptedBackupFromEntry(backupEntry, "BackupPass!")
+        assertTrue(restoreRes.isSuccess)
+        assertTrue(restoreRes.getOrThrow().restoredItemsCount > 0)
+    }
+
+    @Test
+    fun `update semver comparison detects newer releases`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val updater = UpdateService(context)
+        assertTrue(updater.isNewerVersion("v1.0.0", "v1.0.1"))
+        assertTrue(updater.isNewerVersion("v1.0.0", "v2.0.0"))
+        assertFalse(updater.isNewerVersion("v1.0.0", "v1.0.0"))
+        assertFalse(updater.isNewerVersion("v1.2.0", "v1.1.9"))
+    }
+
+    @Test
+    fun `security settings default to unlocked clean light theme`() {
+        val defaults = SecuritySettings()
+        assertFalse(defaults.isLockEnabled)
+        assertFalse(defaults.protectVault)
+        assertFalse(defaults.protectTrash)
+        assertFalse(defaults.autoLockOnMinimize)
+        assertFalse(defaults.lockoutEnabled)
+        assertFalse(defaults.biometricEnabled)
+        assertFalse(defaults.darkThemeEnabled)
+        assertEquals(AccentPalette.ESMERALDA, defaults.accentPalette)
+    }
+
+    @Test
+    fun `accent palette persists in auth service settings`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val auth = AuthService(context, db.folderLockDao())
+
+        auth.setAccentPalette(AccentPalette.TERRACOTA)
+        assertEquals(AccentPalette.TERRACOTA, auth.settingsFlow.first().accentPalette)
+
+        auth.setAccentPalette(AccentPalette.ESMERALDA)
+        assertEquals(AccentPalette.ESMERALDA, auth.settingsFlow.first().accentPalette)
+    }
+
+    @Test
+    fun `bulk rename favorite and hide entries work`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val fileService = FileService(context, db.fileItemDao())
+
+        val f1 = fileService.createOrUpdateTextFile(null, "alpha.txt", "Uno", null, false)
+        val f2 = fileService.createOrUpdateTextFile(null, "beta.txt", "Dos", null, false)
+
+        val renamedCount = fileService.bulkRename(
+            ids = listOf(f1.id, f2.id),
+            baseName = "Nota",
+            prefix = "Pre_",
+            suffix = "_Suf"
+        )
+        assertEquals(2, renamedCount)
+        assertEquals("Pre_Nota_01_Suf.txt", db.fileItemDao().getById(f1.id)?.name)
+        assertEquals("Pre_Nota_02_Suf.txt", db.fileItemDao().getById(f2.id)?.name)
+
+        fileService.setEntriesFavorite(listOf(f1.id, f2.id), true)
+        assertTrue(db.fileItemDao().getById(f1.id)!!.isFavorite)
+        assertTrue(db.fileItemDao().getById(f2.id)!!.isFavorite)
+
+        fileService.setEntriesHidden(listOf(f1.id, f2.id), true)
+        assertTrue(db.fileItemDao().getById(f1.id)!!.isHidden)
+        assertTrue(db.fileItemDao().getById(f2.id)!!.isHidden)
+
+        fileService.setEntriesHidden(listOf(f1.id, f2.id), false)
+        assertFalse(db.fileItemDao().getById(f1.id)!!.isHidden)
+        assertFalse(db.fileItemDao().getById(f2.id)!!.isHidden)
+    }
+
+    @Test
+    fun `crypto service ecdh derives identical shared aes key and recovery code`() {
+        val alice = CryptoService.generateEcdhKeyPair()
+        val bob = CryptoService.generateEcdhKeyPair()
+        val keyA = CryptoService.deriveEcdhSharedAesKey(alice.private, bob.public)
+        val keyB = CryptoService.deriveEcdhSharedAesKey(bob.private, alice.public)
+        assertArrayEquals(keyA.encoded, keyB.encoded)
+
+        val code = CryptoService.generateRecoveryCode()
+        assertEquals(19, code.length) // XXXX-XXXX-XXXX-XXXX
+    }
+
+    @Test
+    fun `archive service creates aes256 zip inspects and extracts selectively and reads targz`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = context.cacheDir
+
+        val f1 = File(cache, "doc1.txt").apply { writeText("Contenido uno") }
+        val f2 = File(cache, "doc2.txt").apply { writeText("Contenido dos") }
+        val outZip = File(cache, "test_encrypted.zip")
+
+        val zipRes = com.example.services.ArchiveService.createZipFromStreams(
+            namedFiles = listOf("carpeta/doc1.txt" to f1, "doc2.txt" to f2),
+            outputZipFile = outZip,
+            level = com.example.data.model.ZipCompressionLevel.MAXIMUM,
+            password = "ZipSecret#2026"
+        )
+        assertTrue(zipRes.isSuccess)
+
+        val inspectRes = com.example.services.ArchiveService.inspectArchive(
+            file = outZip,
+            archiveName = outZip.name,
+            password = "ZipSecret#2026"
+        )
+        assertTrue(inspectRes.isSuccess)
+        val info = inspectRes.getOrThrow()
+        assertEquals("ZIP", info.formatLabel)
+        assertTrue(info.isPasswordProtected)
+        assertEquals(2, info.entries.size)
+
+        val extracted = com.example.services.ArchiveService.extractArchiveToMap(
+            file = outZip,
+            archiveName = outZip.name,
+            selectedPaths = setOf("carpeta/doc1.txt"),
+            password = "ZipSecret#2026"
+        ).getOrThrow()
+        assertEquals(1, extracted.size)
+        assertEquals("carpeta/doc1.txt", extracted.first().first)
+        assertEquals("Contenido uno", extracted.first().second.toString(Charsets.UTF_8))
+
+        // Verify .tar.gz inspection & extraction
+        val tgzFile = File(cache, "sample.tar.gz")
+        java.io.FileOutputStream(tgzFile).use { fos ->
+            org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream(fos).use { gzos ->
+                org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(gzos).use { tos ->
+                    val data = "Hola TAR.GZ".toByteArray(Charsets.UTF_8)
+                    val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry("nota.txt").apply {
+                        size = data.size.toLong()
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    (tos as org.apache.commons.compress.archivers.ArchiveOutputStream<org.apache.commons.compress.archivers.ArchiveEntry>)
+                        .putArchiveEntry(entry)
+                    tos.write(data)
+                    tos.closeArchiveEntry()
+                }
+            }
+        }
+        val tgzInspect = com.example.services.ArchiveService.inspectArchive(tgzFile, tgzFile.name).getOrThrow()
+        assertEquals("TAR.GZ", tgzInspect.formatLabel)
+        assertEquals(1, tgzInspect.entries.size)
+
+        val tgzExtracted = com.example.services.ArchiveService.extractArchiveToMap(tgzFile, tgzFile.name).getOrThrow()
+        assertEquals("Hola TAR.GZ", tgzExtracted.first().second.toString(Charsets.UTF_8))
+    }
+}

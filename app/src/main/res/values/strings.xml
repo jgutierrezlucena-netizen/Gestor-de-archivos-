@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">MiGestor</string>
+    <string name="nav_inicio">Inicio</string>
+    <string name="nav_explorar">Explorar</string>
+    <string name="nav_boveda">Bóveda</string>
+    <string name="nav_papelera">Papelera</string>
+    <string name="nav_ajustes">Ajustes</string>
+</resources>
