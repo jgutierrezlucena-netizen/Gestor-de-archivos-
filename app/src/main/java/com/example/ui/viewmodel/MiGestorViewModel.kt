@@ -364,8 +364,7 @@ class MiGestorViewModel(
                 _uiState.update {
                     it.copy(
                         isUsingRealStorage = true,
-                        explorerFolderId = if (it.explorerFolderId?.startsWith("real_") == true) it.explorerFolderId else null,
-                        statusMessage = "Almacenamiento interno real cargado ($count elementos)"
+                        explorerFolderId = if (it.explorerFolderId?.startsWith("real_") == true) it.explorerFolderId else null
                     )
                 }
             } else {
