@@ -32,55 +32,36 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.automirrored.filled.ViewList
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EnhancedEncryption
-import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,10 +82,9 @@ import com.example.data.model.FileEntryEntity
 import com.example.data.model.SortField
 import com.example.data.model.StorageSource
 import com.example.data.model.ViewMode
-import com.example.ui.components.FileEntryGridCard
+import com.example.ui.components.ExplorerCompactGridTile
 import com.example.ui.components.FileEntryListRow
 import com.example.ui.components.StoragePermissionBanner
-import com.example.ui.theme.Amber500
 import com.example.ui.theme.Rose500
 import com.example.ui.viewmodel.ClipboardState
 
@@ -178,7 +158,6 @@ fun ExplorerScreen(
         }
     }
 
-    var sortMenuExpanded by remember { mutableStateOf(false) }
     val byId = remember(allFiles) { allFiles.associateBy { it.id } }
 
     val breadcrumbs = remember(currentFolderId, allFiles) {
@@ -204,9 +183,13 @@ fun ExplorerScreen(
     val selectionActive = selectedIds.isNotEmpty()
     var showMoreMenu by remember(selectionActive) { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Contextual Top Selection Header (replaces Explorer action bar when selecting)
+            // Contextual Top Selection Header (replaces top bar when selecting)
             if (selectionActive) {
                 Surface(
                     color = MaterialTheme.colorScheme.primary,
@@ -258,309 +241,134 @@ fun ExplorerScreen(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = if (selectionActive) 8.dp else 10.dp)
+            // Thin White Breadcrumb Bar (`/ > storage > emulated > 0` + right `%` pill)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                if (!selectionActive) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = when {
-                                favoritesOnly -> "Favoritos"
-                                selectedTagFilter != null -> selectedTagFilter.labelEs
-                                activeCategory != null -> activeCategory.labelEs
-                                else -> "Explorar"
-                            },
-                            style = MaterialTheme.typography.headlineMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = onNewNoteClick,
-                                modifier = Modifier.testTag("explorer_new_note_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = "Nueva nota", tint = MaterialTheme.colorScheme.primary)
-                            }
-                            IconButton(
-                                onClick = onCreateFolderClick,
-                                modifier = Modifier.testTag("explorer_new_folder_button")
-                            ) {
-                                Icon(Icons.Default.CreateNewFolder, contentDescription = "Nueva carpeta", tint = MaterialTheme.colorScheme.primary)
-                            }
-                            IconButton(
-                                onClick = onImportMediaClick,
-                                modifier = Modifier.testTag("explorer_import_media_button")
-                            ) {
-                                Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Importar fotos", tint = MaterialTheme.colorScheme.primary)
-                            }
-                            IconButton(
-                                onClick = onImportDocsClick,
-                                modifier = Modifier.testTag("explorer_import_docs_button")
-                            ) {
-                                Icon(Icons.Default.FileUpload, contentDescription = "Importar archivos", tint = MaterialTheme.colorScheme.primary)
-                            }
-                            IconButton(
-                                onClick = onOpenWifiClick,
-                                modifier = Modifier.testTag("explorer_wifi_button")
-                            ) {
-                                Icon(Icons.Default.Wifi, contentDescription = "Transferencia Wi-Fi PC", tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-
-                    // Storage Source Selector Row
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        StorageSource.entries.forEach { source ->
+                        if (activeCategory != null || selectedTagFilter != null || favoritesOnly) {
                             FilterChip(
-                                selected = selectedStorageSource == source,
-                                onClick = { onSelectStorageSource(source) },
-                                label = { Text(source.labelEs) }
-                            )
-                        }
-                    }
-
-                    if (!hasAllFilesAccess && selectedStorageSource == StorageSource.INTERNAL) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        StoragePermissionBanner(
-                            onRequestAccess = onRequestAllFilesAccess,
-                            testTag = "explorer_storage_permission_button"
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Illuminated Favorites & Color Tag Filter Row
-                    val primaryColor = MaterialTheme.colorScheme.primary
-                    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = primaryContainer.copy(alpha = 0.42f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(
-                                width = 1.dp,
-                                color = primaryColor.copy(alpha = 0.28f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .testTag("explorer_favorites_row")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                selected = favoritesOnly,
-                                onClick = onToggleFavoritesFilter,
-                                shape = RoundedCornerShape(12.dp),
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = null,
-                                        tint = if (favoritesOnly) Amber500 else Amber500,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
+                                selected = true,
+                                onClick = onClearCategory,
                                 label = {
                                     Text(
-                                        text = "Favoritos",
-                                        fontWeight = if (favoritesOnly) FontWeight.Bold else FontWeight.SemiBold
+                                        text = when {
+                                            favoritesOnly -> "Filtro: Favoritos"
+                                            selectedTagFilter != null -> "Etiqueta: ${selectedTagFilter.labelEs}"
+                                            else -> activeCategory?.labelEs ?: "Filtrado"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
                                     )
                                 },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    labelColor = MaterialTheme.colorScheme.onSurface,
-                                    selectedContainerColor = primaryColor.copy(alpha = 0.20f),
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                                    selectedLeadingIconColor = Amber500
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = favoritesOnly,
-                                    borderColor = Amber500.copy(alpha = 0.65f),
-                                    selectedBorderColor = primaryColor,
-                                    borderWidth = 1.2.dp,
-                                    selectedBorderWidth = 1.8.dp
-                                ),
-                                modifier = Modifier.testTag("explorer_favorites_chip")
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Quitar filtro",
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f, fill = false)
                             )
-                            ColorTag.entries.forEach { tag ->
-                                val tagSelected = selectedTagFilter == tag
-                                FilterChip(
-                                    selected = tagSelected,
-                                    onClick = { onToggleTagFilter(tag) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(tag.hex))
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = tag.labelEs,
-                                            fontWeight = if (tagSelected) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                        labelColor = MaterialTheme.colorScheme.onSurface,
-                                        selectedContainerColor = primaryColor.copy(alpha = 0.20f),
-                                        selectedLabelColor = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = tagSelected,
-                                        borderColor = MaterialTheme.colorScheme.outline,
-                                        selectedBorderColor = primaryColor,
-                                        borderWidth = 1.dp,
-                                        selectedBorderWidth = 1.8.dp
-                                    ),
-                                    modifier = Modifier.testTag("explorer_tag_chip_${tag.name}")
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                }
-
-                // Breadcrumbs + Storage % Pill + Sort/View Controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    if (activeCategory != null || selectedTagFilter != null || favoritesOnly) {
-                        FilterChip(
-                            selected = true,
-                            onClick = onClearCategory,
-                            label = {
-                                Text(
-                                    when {
-                                        favoritesOnly -> "Filtro: Favoritos"
-                                        selectedTagFilter != null -> "Etiqueta: ${selectedTagFilter.labelEs}"
-                                        else -> "Categoría: ${activeCategory?.labelEs}"
-                                    }
-                                )
-                            },
-                            trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Quitar filtro", modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (currentFolderId == null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.clickable { onNavigateFolderId(null) }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState())
+                                    .testTag("explorer_breadcrumb_bar"),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.Home, contentDescription = "Inicio", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(selectedStorageSource.labelEs, style = MaterialTheme.typography.labelLarge)
+                                val rootSegments = when (selectedStorageSource) {
+                                    StorageSource.INTERNAL -> listOf("/", "storage", "emulated", "0")
+                                    StorageSource.SD_CARD -> listOf("/", "storage", "SD")
+                                    StorageSource.USB_OTG -> listOf("/", "storage", "USB OTG")
                                 }
-                            }
-                            breadcrumbs.forEach { folder ->
-                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (folder.id == currentFolderId) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier.clickable { onNavigateFolderId(folder.id) }
-                                ) {
+                                rootSegments.forEachIndexed { index, segment ->
+                                    val isLastRoot = index == rootSegments.lastIndex && breadcrumbs.isEmpty()
+                                    if (index > 0) {
+                                        Icon(
+                                            imageVector = Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = segment,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isLastRoot) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (isLastRoot) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onNavigateFolderId(null) }
+                                            .padding(horizontal = 3.dp, vertical = 2.dp)
+                                    )
+                                }
+
+                                breadcrumbs.forEach { folder ->
+                                    val isCurrent = folder.id == currentFolderId
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                     Text(
                                         text = folder.name,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (isCurrent) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onNavigateFolderId(folder.id) }
+                                            .padding(horizontal = 3.dp, vertical = 2.dp)
                                     )
                                 }
                             }
                         }
-                    }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Compact storage usage percentage tag on right
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
-                                .padding(start = 6.dp)
+                                .padding(start = 8.dp)
                                 .testTag("storage_percent_pill")
                         ) {
                             Text(
                                 text = "$storageUsedPercent%",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
-                        }
-                        if (!selectionActive) {
-                        Box {
-                            IconButton(onClick = { sortMenuExpanded = true }) {
-                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Ordenar", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            DropdownMenu(
-                                expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false }
-                            ) {
-                                SortField.entries.forEach { field ->
-                                    DropdownMenuItem(
-                                        text = { Text(field.labelEs) },
-                                        trailingIcon = {
-                                            if (sortField == field) {
-                                                Icon(
-                                                    imageVector = if (sortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            sortMenuExpanded = false
-                                            onSortChange(field)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        IconButton(
-                            onClick = onToggleViewMode,
-                            modifier = Modifier.testTag("explorer_view_mode_button")
-                        ) {
-                            Icon(
-                                imageVector = if (viewMode == ViewMode.LIST) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
-                                contentDescription = "Cambiar vista",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                         }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+                }
+            }
+
+            if (!hasAllFilesAccess && selectedStorageSource == StorageSource.INTERNAL && !selectionActive) {
+                Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    StoragePermissionBanner(
+                        onRequestAccess = onRequestAllFilesAccess,
+                        testTag = "explorer_storage_permission_button"
+                    )
                 }
             }
 
@@ -568,33 +376,33 @@ fun ExplorerScreen(
             AnimatedVisibility(visible = clipboard != null) {
                 if (clipboard != null) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(clipboard.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            Text(clipboard.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             TextButton(onClick = onCancelClipboard) { Text("Cancelar") }
                             Button(
                                 onClick = onPasteHere,
-                                modifier = Modifier.height(48.dp).testTag("explorer_paste_button")
+                                modifier = Modifier.height(40.dp).testTag("explorer_paste_button")
                             ) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Pegar aquí")
+                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Pegar")
                             }
                         }
                     }
                 }
             }
 
-            // Disconnected SD/USB State or Empty State or Items
+            // Disconnected SD/USB State, Empty State, 4-Column Grid, or List View
             if (activeStorageStatus != null && !activeStorageStatus.isConnected) {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(28.dp),
@@ -629,14 +437,19 @@ fun ExplorerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(64.dp))
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Icon(
+                            imageVector = Icons.Default.FolderOpen,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(56.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = when {
                                 favoritesOnly -> "Aún no tienes elementos en Favoritos"
                                 selectedTagFilter != null -> "No hay elementos con la etiqueta «${selectedTagFilter.labelEs}»"
                                 activeCategory != null -> "No hay archivos en «${activeCategory.labelEs}»"
-                                else -> "No hay elementos aquí"
+                                else -> "Carpeta vacía"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -647,17 +460,18 @@ fun ExplorerScreen(
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
                         .imePadding(),
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 6.dp,
-                        bottom = if (selectedIds.isNotEmpty()) 96.dp else 20.dp
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 8.dp,
+                        bottom = if (selectionActive) 96.dp else 20.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(visibleItems, key = { it.id }) { entry ->
-                        val selectionActive = selectedIds.isNotEmpty()
                         FileEntryListRow(
                             entry = entry,
                             childCount = if (entry.isFolder && !entry.isLocked) childCountMap[entry.id] ?: 0 else null,
@@ -689,24 +503,26 @@ fun ExplorerScreen(
                     }
                 }
             } else {
+                // Clean 4-column flat folder/file grid on white background
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 152.dp),
+                    columns = GridCells.Fixed(4),
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
                         .imePadding(),
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 6.dp,
-                        bottom = if (selectedIds.isNotEmpty()) 96.dp else 20.dp
+                        start = 8.dp,
+                        end = 8.dp,
+                        top = 10.dp,
+                        bottom = if (selectionActive) 96.dp else 20.dp
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(visibleItems, key = { it.id }) { entry ->
-                        FileEntryGridCard(
+                        ExplorerCompactGridTile(
                             entry = entry,
-                            childCount = if (entry.isFolder && !entry.isLocked) childCountMap[entry.id] ?: 0 else null,
                             isSelected = entry.id in selectedIds,
                             selectionMode = selectionActive,
                             onClick = {
@@ -714,23 +530,7 @@ fun ExplorerScreen(
                                 else if (entry.isFolder) onOpenFolder(entry)
                                 else onOpenFile(entry)
                             },
-                            onLongClick = { onToggleSelect(entry.id) },
-                            onShareClick = { onShareEntries(listOf(entry)) },
-                            onRenameClick = { onRenameEntry(entry) },
-                            onCopyClick = { onCopyIds(listOf(entry.id)) },
-                            onMoveClick = { onMoveIds(listOf(entry.id)) },
-                            onToggleFavoriteClick = { onToggleFavorite(entry) },
-                            onColorTagClick = { onColorTagClick(entry) },
-                            onEditTextClick = { onEditText(entry) },
-                            onEncryptOrDecryptClick = { onEncryptOrDecrypt(entry) },
-                            onRestoreBackupClick = { onRestoreBackup(entry) },
-                            onLockToggleClick = { onLockToggleFolder(entry) },
-                            onHideToggleClick = { onHideToggleFolder(entry) },
-                            onZipClick = { onCompressIds(listOf(entry.id)) },
-                            onExtractZipClick = { onExtractZip(entry) },
-                            onDetailsClick = { onDetailsEntry(entry) },
-                            onDeleteClick = { onDeleteIds(listOf(entry.id)) },
-                            onToggleSelect = { onToggleSelect(entry.id) }
+                            onLongClick = { onToggleSelect(entry.id) }
                         )
                     }
                 }
@@ -816,11 +616,19 @@ fun ExplorerScreen(
                         onClick = { showMoreMenu = false; onProtectSelectedToVault(selectedIds.toList()) }
                     )
                     if (selectedList.size == 1) {
+                        val single = selectedList.first()
+                        if (single.isFolder) {
+                            MoreMenuRow(
+                                icon = Icons.Default.Shield,
+                                label = if (single.isLocked) "Quitar bloqueo" else "Bloquear carpeta",
+                                onClick = { showMoreMenu = false; onLockToggleFolder(single) }
+                            )
+                        }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         MoreMenuRow(
                             icon = Icons.Default.Info,
                             label = "Propiedades e integridad",
-                            onClick = { showMoreMenu = false; onDetailsEntry(selectedList.first()) }
+                            onClick = { showMoreMenu = false; onDetailsEntry(single) }
                         )
                     }
                 }

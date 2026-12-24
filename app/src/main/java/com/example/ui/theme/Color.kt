@@ -2,13 +2,13 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Clean Light Palette (Default - warm soft gray #F4F6F5)
-val LightBg = Color(0xFFF4F6F5)
+// Clean Light Palette (Default - soft cool gray #F2F4F7)
+val LightBg = Color(0xFFF2F4F7)
 val LightCard = Color(0xFFFFFFFF)
-val LightSurfaceAlt = Color(0xFFE9EEEC)
-val LightBorder = Color(0xFFE2E8F0)
-val LightTextPrimary = Color(0xFF0F172A)
-val LightTextSecondary = Color(0xFF475569)
+val LightSurfaceAlt = Color(0xFFEBEFF4)
+val LightBorder = Color(0xFFE5E8EE)
+val LightTextPrimary = Color(0xFF111827)
+val LightTextSecondary = Color(0xFF6B7280)
 
 // Default Dynamic Palette Tokens (Esmeralda + Ámbar de carpetas)
 val EmeraldPrimary = Color(0xFF0F766E)
@@ -41,13 +41,27 @@ val Indigo950 = Color(0xFF1E1B4B)
 val Blue500 = Color(0xFF1E78F0)
 val Sky400 = Color(0xFF38BDF8)
 
-// Quick Category & Tool Grid Colors
+// Explorer Flat Light-Blue System Folder Colors
+val ExplorerFolderBlue = Color(0xFF5FAEF7)
+val ExplorerFolderBlueBack = Color(0xFF4598E6)
+
+// Quick Category & Tool Grid Flat Colors
+val CategoryYellow = Color(0xFFF5B400)
+val CategoryPurple = Color(0xFF9C4DF4)
+val CategoryBlue = Color(0xFF2B7FFF)
+val CategoryCoral = Color(0xFFFF5A52)
+val CategoryTeal = Color(0xFF14B8A6)
+
 val ToolYellow = Color(0xFFF59E0B)
-val CategoryYellow = Color(0xFFEAB308)
+val ToolOrange = Color(0xFFF97316)
 val ToolPurple = Color(0xFFA855F7)
-val ToolMagenta = Color(0xFFD946EF)
+val ToolMagenta = Color(0xFFEC4899)
 val ToolCoral = Color(0xFFF43F5E)
 val ToolTeal = Color(0xFF14B8A6)
+val ToolBlue = Color(0xFF3B82F6)
+val ToolIndigo = Color(0xFF4F46E5)
+val ToolSky = Color(0xFF0EA5E9)
+val ToolCyan = Color(0xFF06B6D4)
 val ToolGray = Color(0xFF64748B)
 
 // Semantic Status Colors

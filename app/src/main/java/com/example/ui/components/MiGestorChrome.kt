@@ -58,7 +58,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,7 +108,7 @@ fun MiGestorBlueTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
@@ -119,41 +118,42 @@ fun MiGestorBlueTopBar(
                 Icon(
                     imageVector = Icons.Default.Menu,
                     contentDescription = "Abrir menú lateral",
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
-            // Center translucent capsule tab bar
+            // Center compact capsule tabs ("Inicio", "Local", etc.)
             Surface(
                 shape = CircleShape,
                 color = Color.White.copy(alpha = 0.16f),
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 4.dp)
+                    .padding(horizontal = 2.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     openTabs.forEach { tab ->
                         val active = tab == currentTab
+                        val capsuleLabel = if (tab == MainTab.EXPLORAR) "Local" else tab.label
                         Surface(
                             shape = CircleShape,
                             color = if (active) Color.White else Color.Transparent,
                             modifier = Modifier
+                                .height(30.dp)
                                 .clip(CircleShape)
                                 .clickable { onSelectTab(tab) }
                                 .testTag("capsule_tab_${tab.route}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(
-                                    start = 10.dp,
-                                    end = if (tab == MainTab.INICIO) 10.dp else 4.dp,
-                                    top = 6.dp,
-                                    bottom = 6.dp
+                                    start = 9.dp,
+                                    end = if (tab == MainTab.INICIO) 9.dp else 4.dp
                                 ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -162,34 +162,37 @@ fun MiGestorBlueTopBar(
                                         imageVector = Icons.Default.Home,
                                         contentDescription = null,
                                         tint = if (active) primaryAccent else Color.White,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                 }
                                 Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = capsuleLabel,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (active) primaryAccent else Color.White,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (tab != MainTab.INICIO) {
-                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
                                     Box(
                                         modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .size(22.dp)
+                                            .size(20.dp)
                                             .clip(CircleShape)
+                                            .background(
+                                                if (active) primaryAccent.copy(alpha = 0.12f)
+                                                else Color.White.copy(alpha = 0.14f)
+                                            )
                                             .clickable { onCloseTab(tab) }
                                             .testTag("capsule_close_${tab.route}"),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
-                                            contentDescription = "Cerrar pestaña ${tab.label}",
-                                            tint = if (active) primaryAccent else Color.White.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(13.dp)
+                                            contentDescription = "Cerrar pestaña $capsuleLabel",
+                                            tint = if (active) primaryAccent else Color.White.copy(alpha = 0.9f),
+                                            modifier = Modifier.size(12.dp)
                                         )
                                     }
                                 }
@@ -206,7 +209,8 @@ fun MiGestorBlueTopBar(
                 Icon(
                     imageVector = Icons.Default.Shield,
                     contentDescription = "Ir a Bóveda E2EE",
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(21.dp)
                 )
             }
 
@@ -217,7 +221,8 @@ fun MiGestorBlueTopBar(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Buscador global",
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
                 )
             }
 

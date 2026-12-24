@@ -7,10 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,16 +71,23 @@ import com.example.data.model.FileEntryEntity
 import com.example.services.StorageStats
 import com.example.ui.components.StoragePermissionBanner
 import com.example.ui.components.fileIconAndColor
+import com.example.ui.theme.CategoryBlue
+import com.example.ui.theme.CategoryCoral
+import com.example.ui.theme.CategoryPurple
+import com.example.ui.theme.CategoryTeal
 import com.example.ui.theme.CategoryYellow
 import com.example.ui.theme.Emerald500
-import com.example.ui.theme.ToolCoral
+import com.example.ui.theme.ToolBlue
+import com.example.ui.theme.ToolCyan
 import com.example.ui.theme.ToolGray
+import com.example.ui.theme.ToolIndigo
 import com.example.ui.theme.ToolMagenta
-import com.example.ui.theme.ToolPurple
+import com.example.ui.theme.ToolOrange
+import com.example.ui.theme.ToolSky
 import com.example.ui.theme.ToolTeal
 import com.example.ui.theme.ToolYellow
-import com.example.ui.util.formatFileSize
-import com.example.ui.util.formatShortDate
+import com.example.ui.util.formatGbCompact
+import com.example.ui.util.formatRelativeTimeEs
 import java.io.File
 
 private data class QuickCategoryBubble(
@@ -94,6 +103,11 @@ private data class ToolTile(
     val color: Color,
     val testTag: String,
     val onClick: () -> Unit
+)
+
+private data class RecentGroup(
+    val header: String,
+    val items: List<FileEntryEntity>
 )
 
 @Composable
@@ -124,36 +138,50 @@ fun HomeScreen(
     onOpenFilePreview: (FileEntryEntity) -> Unit
 ) {
     val primaryAccent = MaterialTheme.colorScheme.primary
-    val quickCategories = remember(primaryAccent) {
+
+    // 5 flat circular category shortcuts
+    val quickCategories = remember {
         listOf(
             QuickCategoryBubble("Imágenes", FileCategory.IMAGES, Icons.Default.Image, CategoryYellow),
-            QuickCategoryBubble("Películas", FileCategory.VIDEOS, Icons.Default.Movie, ToolPurple),
-            QuickCategoryBubble("Libros", FileCategory.DOCUMENTS, Icons.Default.MenuBook, primaryAccent),
-            QuickCategoryBubble("Música", FileCategory.AUDIO, Icons.Default.MusicNote, ToolCoral),
-            QuickCategoryBubble("APP", FileCategory.APKS, Icons.Default.Android, ToolTeal)
+            QuickCategoryBubble("Películas", FileCategory.VIDEOS, Icons.Default.Movie, CategoryPurple),
+            QuickCategoryBubble("Libros", FileCategory.DOCUMENTS, Icons.Default.MenuBook, CategoryBlue),
+            QuickCategoryBubble("Música", FileCategory.AUDIO, Icons.Default.MusicNote, CategoryCoral),
+            QuickCategoryBubble("APP", FileCategory.APKS, Icons.Default.Android, CategoryTeal)
         )
     }
 
+    // 2 rows x 5 columns flat colored rounded-square tools
     val toolTiles = listOf(
         ToolTile("Limpiador", Icons.Default.CleaningServices, ToolTeal, "tool_cleaner", onOpenCleanupClick),
         ToolTile("Bóveda", Icons.Default.Lock, primaryAccent, "tool_vault", onOpenVaultClick),
-        ToolTile("Comprimido", Icons.Default.FolderZip, primaryAccent, "tool_compressed", onOpenArchiveExplorerClick),
-        ToolTile("Remitente", Icons.Default.Send, ToolYellow, "tool_sender", onOpenSenderClick),
-        ToolTile("Editor", Icons.Default.EditNote, primaryAccent, "tool_editor", onOpenTextEditorClick),
-        ToolTile("Red", Icons.Default.Lan, ToolTeal, "tool_network", onOpenNetworkClick),
+        ToolTile("Comprimido", Icons.Default.FolderZip, ToolIndigo, "tool_compressed", onOpenArchiveExplorerClick),
+        ToolTile("Compartir", Icons.Default.Send, ToolYellow, "tool_sender", onOpenSenderClick),
+        ToolTile("Editor", Icons.Default.EditNote, ToolSky, "tool_editor", onOpenTextEditorClick),
+        ToolTile("Red", Icons.Default.Lan, ToolCyan, "tool_network", onOpenNetworkClick),
         ToolTile("Papelera", Icons.Default.DeleteOutline, ToolMagenta, "tool_trash", onOpenTrashClick),
-        ToolTile("Descargas", Icons.Default.Download, ToolYellow, "tool_downloads", onOpenDownloadsClick),
-        ToolTile("Ver en PC", Icons.Default.Computer, ToolMagenta, "tool_wifi_pc", onOpenWifiTransferClick),
-        ToolTile("Todas", Icons.Default.Apps, ToolGray, "tool_all", onOpenAllToolsClick)
+        ToolTile("Descargas", Icons.Default.Download, ToolOrange, "tool_downloads", onOpenDownloadsClick),
+        ToolTile("Ver en PC", Icons.Default.Computer, ToolBlue, "tool_wifi_pc", onOpenWifiTransferClick),
+        ToolTile("Más", Icons.Default.Apps, ToolGray, "tool_all", onOpenAllToolsClick)
     )
 
     val byId = remember(allFiles) { allFiles.associateBy { it.id } }
     val recentGroups = remember(recentFiles, byId) {
-        recentFiles.groupBy { file ->
-            val folderName = file.parentId?.let { byId[it]?.name } ?: "Almacenamiento interno"
-            val timeLabel = formatShortDate(file.modifiedAt)
-            "$timeLabel • $folderName"
-        }.entries.toList()
+        val nowMs = System.currentTimeMillis()
+        recentFiles
+            .groupBy { file ->
+                val rel = formatRelativeTimeEs(file.modifiedAt, nowMs)
+                val folderName = file.parentId?.let { byId[it]?.name } ?: "Interno"
+                rel to folderName
+            }
+            .entries
+            .map { (key, files) ->
+                val (relTime, folderName) = key
+                val countLabel = recentCountDescriptor(files)
+                RecentGroup(
+                    header = "$relTime · $countLabel de $folderName",
+                    items = files
+                )
+            }
     }
 
     LazyColumn(
@@ -161,30 +189,29 @@ fun HomeScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .imePadding(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Top Row of 5 Quick-Access Circular Colored Icons
+        // 1. Top Row of 5 Flat Circular Category Icons
         item {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 2.dp,
+                shadowElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 14.dp),
+                        .padding(horizontal = 6.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.Top
                 ) {
                     quickCategories.forEach { cat ->
-                        val count = categoryCounts[cat.category] ?: 0
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { onCategoryClick(cat.category) }
                                 .padding(vertical = 4.dp)
                                 .testTag("home_cat_${cat.category.name}"),
@@ -192,7 +219,7 @@ fun HomeScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
                                     .background(cat.color),
                                 contentAlignment = Alignment.Center
@@ -201,23 +228,18 @@ fun HomeScreen(
                                     imageVector = cat.icon,
                                     contentDescription = cat.label,
                                     tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = cat.label,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "$count",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -234,49 +256,53 @@ fun HomeScreen(
             }
         }
 
-        // 2. Side-by-Side Storage Cards ("Almacenamiento interno" + "Analizador de espacio")
+        // 2. Two Compact Side-by-Side Storage Cards
         item {
             val usedFraction = if (storageStats.deviceTotalBytes > 0L) {
-                (storageStats.deviceUsedBytes.toFloat() / storageStats.deviceTotalBytes.toFloat()).coerceIn(0.05f, 1f)
+                (storageStats.deviceUsedBytes.toFloat() / storageStats.deviceTotalBytes.toFloat()).coerceIn(0.02f, 1f)
             } else 0.15f
-            val usedPercent = (usedFraction * 100).toInt()
+            val usedPercent = (usedFraction * 100f).toInt().coerceIn(0, 100)
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Left Card: Internal Storage with Circular Ring Progress
+                // Left Card: Internal Storage with Circular % Indicator
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 2.dp,
+                    shadowElevation = 1.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { onOpenInternalStorageClick() }
                         .testTag("home_internal_storage_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = "Almacenamiento interno",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         val trackColor = MaterialTheme.colorScheme.surfaceVariant
                         Box(
-                            modifier = Modifier.size(72.dp),
+                            modifier = Modifier.size(58.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
-                                val stroke = 8.dp.toPx()
+                                val stroke = 6.5.dp.toPx()
                                 val inset = stroke / 2f
                                 drawArc(
                                     color = trackColor,
@@ -299,15 +325,15 @@ fun HomeScreen(
                             }
                             Text(
                                 text = "$usedPercent%",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = primaryAccent
                             )
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "${formatFileSize(storageStats.deviceUsedBytes)} / ${formatFileSize(storageStats.deviceTotalBytes)}",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "${formatGbCompact(storageStats.deviceUsedBytes)} / ${formatGbCompact(storageStats.deviceTotalBytes)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -315,24 +341,25 @@ fun HomeScreen(
                     }
                 }
 
-                // Right Card: Space Analyzer with Pie Chart
+                // Right Card: Storage Analyzer with Pie Chart
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 2.dp,
+                    shadowElevation = 1.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { onOpenCleanupClick() }
                         .testTag("home_space_analyzer_card")
                 ) {
                     val pieSlices = remember(categoryStorageBreakdown, primaryAccent) {
                         val raw = listOf(
                             CategoryYellow to (categoryStorageBreakdown[FileCategory.IMAGES] ?: 0L).toFloat(),
-                            ToolPurple to (categoryStorageBreakdown[FileCategory.VIDEOS] ?: 0L).toFloat(),
-                            primaryAccent to (categoryStorageBreakdown[FileCategory.DOCUMENTS] ?: 0L).toFloat(),
-                            ToolCoral to (categoryStorageBreakdown[FileCategory.AUDIO] ?: 0L).toFloat(),
-                            ToolTeal to ((categoryStorageBreakdown[FileCategory.APKS] ?: 0L) +
+                            CategoryPurple to (categoryStorageBreakdown[FileCategory.VIDEOS] ?: 0L).toFloat(),
+                            CategoryBlue to (categoryStorageBreakdown[FileCategory.DOCUMENTS] ?: 0L).toFloat(),
+                            CategoryCoral to (categoryStorageBreakdown[FileCategory.AUDIO] ?: 0L).toFloat(),
+                            CategoryTeal to ((categoryStorageBreakdown[FileCategory.APKS] ?: 0L) +
                                 (categoryStorageBreakdown[FileCategory.ARCHIVES] ?: 0L) +
                                 (categoryStorageBreakdown[FileCategory.OTHER] ?: 0L)).toFloat()
                         )
@@ -340,38 +367,41 @@ fun HomeScreen(
                         if (sum <= 0f) {
                             listOf(
                                 CategoryYellow to 0.30f,
-                                ToolPurple to 0.25f,
-                                primaryAccent to 0.20f,
-                                ToolCoral to 0.15f,
-                                ToolTeal to 0.10f
+                                CategoryPurple to 0.25f,
+                                CategoryBlue to 0.20f,
+                                CategoryCoral to 0.15f,
+                                CategoryTeal to 0.10f
                             )
                         } else {
                             raw.filter { it.second > 0f }.map { it.first to (it.second / sum) }
                         }
                     }
 
+                    val totalIndexedCount = remember(categoryCounts) { categoryCounts.values.sum() }
+
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Analizador de espacio",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "Analizador de almacenamiento",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Box(
-                            modifier = Modifier.size(72.dp),
+                            modifier = Modifier.size(58.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 var start = -90f
                                 pieSlices.forEach { (sliceColor, fraction) ->
-                                    val sweep = (360f * fraction).coerceAtLeast(8f)
+                                    val sweep = (360f * fraction).coerceAtLeast(10f)
                                     drawArc(
                                         color = sliceColor,
                                         startAngle = start,
@@ -382,18 +412,17 @@ fun HomeScreen(
                                     )
                                     start += sweep
                                 }
-                                // Donut center highlight
                                 drawCircle(
-                                    color = Color.White.copy(alpha = 0.22f),
-                                    radius = size.minDimension * 0.22f
+                                    color = Color.White.copy(alpha = 0.28f),
+                                    radius = size.minDimension * 0.20f
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "${recentFiles.size} más archivos por limpiar",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ToolTeal,
+                            text = if (totalIndexedCount > 0) "$totalIndexedCount archivos analizados" else "Liberar espacio",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = primaryAccent,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -403,48 +432,40 @@ fun HomeScreen(
             }
         }
 
-        // 3. Tools Card (2 rows x 5 columns colored rounded-square grid)
+        // 3. Single White Tools Card (2 rows x 5 columns)
         item {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 2.dp,
+                shadowElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Herramientas",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (wifiServerRunning) {
+                Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp)) {
+                    if (wifiServerRunning) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
                             Surface(
                                 shape = CircleShape,
                                 color = Emerald500.copy(alpha = 0.14f)
                             ) {
                                 Text(
-                                    text = "Wi-Fi activo",
+                                    text = "Servidor Wi-Fi activo",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Emerald500,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
                     toolTiles.chunked(5).forEachIndexed { rowIdx, rowItems ->
-                        if (rowIdx > 0) Spacer(modifier = Modifier.height(12.dp))
+                        if (rowIdx > 0) Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly
@@ -455,14 +476,14 @@ fun HomeScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { tool.onClick() }
-                                        .padding(vertical = 4.dp)
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
                                         .testTag(tool.testTag),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(tool.color),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -470,10 +491,10 @@ fun HomeScreen(
                                             imageVector = tool.icon,
                                             contentDescription = tool.label,
                                             tint = Color.White,
-                                            modifier = Modifier.size(23.dp)
+                                            modifier = Modifier.size(21.dp)
                                         )
                                     }
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Spacer(modifier = Modifier.height(5.dp))
                                     Text(
                                         text = tool.label,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
@@ -490,15 +511,15 @@ fun HomeScreen(
             }
         }
 
-        // 4. "Archivo reciente" Card with eye privacy toggle & 4 square rounded thumbnails per row
+        // 4. "Archivo reciente" Card with eye privacy icon, > arrow, and 4 square rounded thumbnails
         item {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 2.dp,
+                shadowElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -506,7 +527,7 @@ fun HomeScreen(
                     ) {
                         Text(
                             text = "Archivo reciente",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -517,8 +538,9 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = if (hideRecentThumbnails) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (hideRecentThumbnails) "Mostrar miniaturas" else "Ocultar miniaturas",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    contentDescription = if (hideRecentThumbnails) "Mostrar privados" else "Ocultar privados",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             IconButton(
@@ -528,7 +550,8 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = "Ver todos los archivos",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
@@ -538,45 +561,57 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "No hay archivos recientes disponibles.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 6.dp)
                         )
                     } else {
-                        recentGroups.take(4).forEach { (groupHeader, itemsInGroup) ->
-                            Spacer(modifier = Modifier.height(10.dp))
+                        recentGroups.take(4).forEachIndexed { idx, group ->
+                            if (idx > 0) Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = groupHeader,
-                                style = MaterialTheme.typography.labelMedium,
+                                text = group.header,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            itemsInGroup.chunked(4).forEach { rowFour ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    rowFour.forEach { file ->
-                                        RecentSquareThumbnail(
-                                            file = file,
-                                            hideThumbnail = hideRecentThumbnails,
-                                            onClick = { onOpenFilePreview(file) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    repeat(4 - rowFour.size) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
+                            val rowItems = group.items.take(4)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowItems.forEach { file ->
+                                    RecentSquareThumbnail(
+                                        file = file,
+                                        hideThumbnail = hideRecentThumbnails,
+                                        onClick = { onOpenFilePreview(file) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(4 - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
                 }
             }
         }
+    }
+}
+
+private fun recentCountDescriptor(files: List<FileEntryEntity>): String {
+    val count = files.size
+    val allImages = files.all { it.mimeType.startsWith("image/") }
+    val allVideos = files.all { it.mimeType.startsWith("video/") }
+    val allAudio = files.all { it.mimeType.startsWith("audio/") }
+    return when {
+        allImages -> if (count == 1) "1 imagen" else "$count imágenes"
+        allVideos -> if (count == 1) "1 video" else "$count videos"
+        allAudio -> if (count == 1) "1 audio" else "$count audios"
+        else -> if (count == 1) "1 archivo" else "$count archivos"
     }
 }
 
@@ -590,60 +625,63 @@ private fun RecentSquareThumbnail(
     val (icon, tint) = fileIconAndColor(file)
     val isImage = file.mimeType.startsWith("image/") && file.diskPath != null
 
-    Column(
+    Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (hideThumbnail) MaterialTheme.colorScheme.surfaceVariant
+                else tint.copy(alpha = 0.10f)
+            )
+            .border(
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(10.dp)
+            )
             .clickable { onClick() }
             .testTag("recent_thumb_${file.id}"),
-        horizontalAlignment = Alignment.CenterHorizontally
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    if (hideThumbnail) MaterialTheme.colorScheme.surfaceVariant
-                    else tint.copy(alpha = 0.12f)
+        when {
+            hideThumbnail -> {
+                Icon(
+                    imageVector = Icons.Default.VisibilityOff,
+                    contentDescription = "Miniatura oculta",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            when {
-                hideThumbnail -> {
-                    Icon(
-                        imageVector = Icons.Default.VisibilityOff,
-                        contentDescription = "Miniatura oculta",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                isImage -> {
-                    AsyncImage(
-                        model = File(file.diskPath!!),
-                        contentDescription = file.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                else -> {
+            }
+            isImage -> {
+                AsyncImage(
+                    model = File(file.diskPath!!),
+                    contentDescription = file.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(6.dp)
+                ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = file.name,
                         tint = tint,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = file.name,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = if (hideThumbnail) "Oculto" else file.name,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
-        )
     }
 }
