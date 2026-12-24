@@ -166,10 +166,10 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.4", updater.currentVersion)
-        assertTrue(updater.isNewerVersion("v1.0.4", "v1.0.5"))
-        assertTrue(updater.isNewerVersion("v1.0.4", "v2.0.0"))
-        assertFalse(updater.isNewerVersion("v1.0.4", "v1.0.4"))
+        assertEquals("v1.0.5", updater.currentVersion)
+        assertTrue(updater.isNewerVersion("v1.0.5", "v1.0.6"))
+        assertTrue(updater.isNewerVersion("v1.0.5", "v2.0.0"))
+        assertFalse(updater.isNewerVersion("v1.0.5", "v1.0.5"))
         assertFalse(updater.isNewerVersion("v1.1.0", "v1.0.9"))
     }
 

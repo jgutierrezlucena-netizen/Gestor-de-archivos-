@@ -1519,7 +1519,11 @@ class MiGestorViewModel(
         viewModelScope.launch {
             val res = shareService.shareEntries(filesOnly)
             if (res.isFailure) {
-                _uiState.update { it.copy(statusMessage = "No se pudo abrir el selector de envío") }
+                val err = res.exceptionOrNull()
+                val detail = err?.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: err?.javaClass?.simpleName
+                    ?: "error desconocido"
+                _uiState.update { it.copy(statusMessage = "Error al compartir: $detail") }
             }
         }
     }
