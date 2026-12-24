@@ -79,6 +79,7 @@ fun SettingsScreen(
     biometricAvailable: Boolean,
     hasAllFilesAccess: Boolean = false,
     updateInfo: UpdateReleaseInfo?,
+    updateError: String? = null,
     isCheckingUpdate: Boolean,
     onRequestAllFilesAccess: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
@@ -97,7 +98,7 @@ fun SettingsScreen(
     onExportBackupClick: () -> Unit,
     onRestoreBackupClick: () -> Unit,
     onSaveGithubRepo: (owner: String, repo: String) -> Unit,
-    onCheckUpdatesNow: () -> Unit,
+    onCheckUpdatesNow: (owner: String, repo: String) -> Unit,
     onDownloadUpdateApk: (String) -> Unit
 ) {
     var showChangeCredentialDialog by remember { mutableStateOf(false) }
@@ -516,27 +517,55 @@ fun SettingsScreen(
                         Text("Versión instalada", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("MiGestor $currentVersion", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
                     }
-                    if (updateInfo != null && updateInfo.hasUpdate && updateInfo.apkDownloadUrl.isNotBlank()) {
-                        Button(
-                            onClick = { onDownloadUpdateApk(updateInfo.apkDownloadUrl) },
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("settings_download_apk_button")
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Descargar APK")
+                    when {
+                        updateInfo != null && updateInfo.hasUpdate && updateInfo.apkDownloadUrl.isNotBlank() -> {
+                            Button(
+                                onClick = { onDownloadUpdateApk(updateInfo.apkDownloadUrl) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("settings_download_apk_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Descargar")
+                            }
                         }
-                    } else if (updateInfo != null && !updateInfo.hasUpdate) {
-                        Text("Actualizada", style = MaterialTheme.typography.labelLarge, color = Emerald500)
+                        updateError == null && updateInfo != null && !updateInfo.hasUpdate -> {
+                            Text(
+                                text = "Actualizada",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Emerald500
+                            )
+                        }
                     }
                 }
-                if (updateInfo != null && updateInfo.hasUpdate && updateInfo.apkDownloadUrl.isBlank()) {
+                if (updateError != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Rose500.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_update_error_box")
+                    ) {
+                        Text(
+                            text = updateError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Rose500,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                } else if (updateInfo != null && updateInfo.hasUpdate) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Versión ${updateInfo.latestVersion} detectada, pero aún no tiene un archivo .apk adjunto en Releases.",
+                        text = if (updateInfo.apkDownloadUrl.isNotBlank()) {
+                            "Nueva versión ${updateInfo.latestVersion} disponible en GitHub Releases."
+                        } else {
+                            "Versión ${updateInfo.latestVersion} detectada, pero aún no tiene un archivo .apk adjunto en Releases."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (updateInfo.apkDownloadUrl.isNotBlank()) Emerald500 else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -563,10 +592,7 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
-                    onClick = {
-                        onSaveGithubRepo(githubOwner, githubRepo)
-                        onCheckUpdatesNow()
-                    },
+                    onClick = { onCheckUpdatesNow(githubOwner, githubRepo) },
                     enabled = !isCheckingUpdate,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -579,7 +605,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Comprobar ahora", maxLines = 1)
+                    Text("Comprobar", maxLines = 1)
                 }
             }
         }

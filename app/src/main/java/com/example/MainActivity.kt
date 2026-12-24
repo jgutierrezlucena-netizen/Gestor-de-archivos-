@@ -699,6 +699,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     biometricAvailable = viewModel.isBiometricAvailable,
                                     hasAllFilesAccess = uiState.hasAllFilesAccess,
                                     updateInfo = uiState.updateInfo,
+                                    updateError = uiState.updateError,
                                     isCheckingUpdate = uiState.isCheckingUpdate,
                                     onRequestAllFilesAccess = requestAllFilesAccess,
                                     onToggleDarkTheme = { viewModel.setDarkThemeEnabled(it) },
@@ -717,7 +718,13 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onExportBackupClick = { activeDialog = ActiveDialog.ExportBackupPasswordPrompt },
                                     onRestoreBackupClick = { backupRestoreLauncher.launch(arrayOf("*/*")) },
                                     onSaveGithubRepo = { owner, repo -> viewModel.setGithubRepo(owner, repo) },
-                                    onCheckUpdatesNow = { viewModel.checkForUpdates(silent = false) },
+                                    onCheckUpdatesNow = { owner, repo ->
+                                        viewModel.checkForUpdates(
+                                            silent = false,
+                                            ownerOverride = owner,
+                                            repoOverride = repo
+                                        )
+                                    },
                                     onDownloadUpdateApk = { url -> viewModel.downloadUpdateApk(url) }
                                 )
                             }

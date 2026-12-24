@@ -166,11 +166,12 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.5", updater.currentVersion)
-        assertTrue(updater.isNewerVersion("v1.0.5", "v1.0.6"))
-        assertTrue(updater.isNewerVersion("v1.0.5", "v2.0.0"))
-        assertFalse(updater.isNewerVersion("v1.0.5", "v1.0.5"))
+        assertEquals("v1.0.6", updater.currentVersion)
+        assertTrue(updater.isNewerVersion("1.0.6", "v1.0.7"))
+        assertTrue(updater.isNewerVersion("v1.0.6", "v2.0.0"))
+        assertFalse(updater.isNewerVersion("v1.0.6", "1.0.6"))
         assertFalse(updater.isNewerVersion("v1.1.0", "v1.0.9"))
+        assertEquals("Error 404: repo privado o sin releases", UpdateService.formatHttpError(404, "Not Found"))
     }
 
     @Test

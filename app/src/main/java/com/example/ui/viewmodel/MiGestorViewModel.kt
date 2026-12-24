@@ -123,6 +123,7 @@ data class MiGestorUiState(
     val showAllToolsModal: Boolean = false,
     val storageStats: StorageStats = StorageStats(0L, 0L, 1L, 0L),
     val updateInfo: UpdateReleaseInfo? = null,
+    val updateError: String? = null,
     val isCheckingUpdate: Boolean = false,
     val bannerDismissed: Boolean = false,
     val statusMessage: String? = null,
@@ -1717,17 +1718,27 @@ class MiGestorViewModel(
         }
     }
 
-    fun checkForUpdates(silent: Boolean = false) {
+    fun checkForUpdates(
+        silent: Boolean = false,
+        ownerOverride: String? = null,
+        repoOverride: String? = null
+    ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isCheckingUpdate = true) }
+            _uiState.update { it.copy(isCheckingUpdate = true, updateError = null) }
             val settings = authService.getCurrentSettings()
-            val res = updateService.checkForUpdates(settings.githubOwner, settings.githubRepo)
+            val owner = ownerOverride?.trim()?.ifEmpty { null } ?: settings.githubOwner
+            val repo = repoOverride?.trim()?.ifEmpty { null } ?: settings.githubRepo
+            if (ownerOverride != null || repoOverride != null) {
+                authService.setGithubRepo(owner, repo)
+            }
+            val res = updateService.checkForUpdates(owner, repo)
             res.fold(
                 onSuccess = { info ->
                     _uiState.update {
                         it.copy(
                             isCheckingUpdate = false,
                             updateInfo = info,
+                            updateError = null,
                             bannerDismissed = false,
                             statusMessage = if (!silent) {
                                 if (info.hasUpdate) "Nueva versión disponible: ${info.latestVersion}"
@@ -1736,11 +1747,15 @@ class MiGestorViewModel(
                         )
                     }
                 },
-                onFailure = {
+                onFailure = { error ->
+                    val exactError = error.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: error.javaClass.simpleName
                     _uiState.update {
                         it.copy(
                             isCheckingUpdate = false,
-                            statusMessage = if (!silent) "No se pudo consultar GitHub Releases. Verifica el repositorio o tu conexión." else it.statusMessage
+                            updateInfo = null,
+                            updateError = exactError,
+                            statusMessage = if (!silent) exactError else it.statusMessage
                         )
                     }
                 }
@@ -1755,8 +1770,9 @@ class MiGestorViewModel(
             }
             return
         }
-        runCatching { updateService.openApkDownload(url) }.onFailure {
-            _uiState.update { state -> state.copy(statusMessage = "No se pudo abrir el enlace de descarga") }
+        runCatching { updateService.openApkDownload(url) }.onFailure { error ->
+            val detail = error.localizedMessage?.takeIf { it.isNotBlank() } ?: "No se pudo abrir el enlace de descarga"
+            _uiState.update { state -> state.copy(statusMessage = detail) }
         }
     }
 
