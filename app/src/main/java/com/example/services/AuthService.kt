@@ -86,8 +86,12 @@ class AuthService(
             accentPalette = palette,
             hideRecentThumbnails = prefs[Keys.HIDE_RECENT_THUMBNAILS] ?: false,
             trashAutoPurge = purge,
-            githubOwner = prefs[Keys.GITHUB_OWNER] ?: "migestor-app",
-            githubRepo = prefs[Keys.GITHUB_REPO] ?: "migestor-android"
+            githubOwner = prefs[Keys.GITHUB_OWNER]
+                ?.takeUnless { it.isBlank() || it == "migestor-app" }
+                ?: "jgutierrezlucena-netizen",
+            githubRepo = prefs[Keys.GITHUB_REPO]
+                ?.takeUnless { it.isBlank() || it == "migestor-android" }
+                ?: "Gestor-de-archivos-"
         )
     }
 
@@ -277,8 +281,8 @@ class AuthService(
 
     suspend fun setGithubRepo(owner: String, repo: String) {
         context.securityDataStore.edit {
-            it[Keys.GITHUB_OWNER] = owner.trim().ifEmpty { "migestor-app" }
-            it[Keys.GITHUB_REPO] = repo.trim().ifEmpty { "migestor-android" }
+            it[Keys.GITHUB_OWNER] = owner.trim().ifEmpty { "jgutierrezlucena-netizen" }
+            it[Keys.GITHUB_REPO] = repo.trim().ifEmpty { "Gestor-de-archivos-" }
         }
     }
 

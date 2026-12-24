@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -69,6 +70,7 @@ import com.example.data.model.TrashAutoPurge
 import com.example.data.model.UpdateReleaseInfo
 import com.example.ui.theme.Emerald500
 import com.example.ui.theme.Rose500
+import com.example.ui.util.rememberImeBringIntoViewModifier
 
 @Composable
 fun SettingsScreen(
@@ -96,7 +98,6 @@ fun SettingsScreen(
     onRestoreBackupClick: () -> Unit,
     onSaveGithubRepo: (owner: String, repo: String) -> Unit,
     onCheckUpdatesNow: () -> Unit,
-    onSimulateUpdatePreview: () -> Unit,
     onDownloadUpdateApk: (String) -> Unit
 ) {
     var showChangeCredentialDialog by remember { mutableStateOf(false) }
@@ -115,7 +116,9 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -513,18 +516,28 @@ fun SettingsScreen(
                         Text("Versión instalada", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("MiGestor $currentVersion", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
                     }
-                    if (updateInfo != null && updateInfo.hasUpdate) {
+                    if (updateInfo != null && updateInfo.hasUpdate && updateInfo.apkDownloadUrl.isNotBlank()) {
                         Button(
                             onClick = { onDownloadUpdateApk(updateInfo.apkDownloadUrl) },
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("settings_download_apk_button")
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Descargar ${updateInfo.latestVersion}")
+                            Text("Descargar APK")
                         }
-                    } else if (updateInfo != null) {
+                    } else if (updateInfo != null && !updateInfo.hasUpdate) {
                         Text("Actualizada", style = MaterialTheme.typography.labelLarge, color = Emerald500)
                     }
+                }
+                if (updateInfo != null && updateInfo.hasUpdate && updateInfo.apkDownloadUrl.isBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Versión ${updateInfo.latestVersion} detectada, pero aún no tiene un archivo .apk adjunto en Releases.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -534,46 +547,39 @@ fun SettingsScreen(
                         onValueChange = { githubOwner = it },
                         label = { Text("Usuario GitHub") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(rememberImeBringIntoViewModifier(extraBottomMargin = 96.dp))
                     )
                     OutlinedTextField(
                         value = githubRepo,
                         onValueChange = { githubRepo = it },
                         label = { Text("Repositorio") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(rememberImeBringIntoViewModifier(extraBottomMargin = 96.dp))
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = {
+                        onSaveGithubRepo(githubOwner, githubRepo)
+                        onCheckUpdatesNow()
+                    },
+                    enabled = !isCheckingUpdate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_check_update_button")
                 ) {
-                    Button(
-                        onClick = {
-                            onSaveGithubRepo(githubOwner, githubRepo)
-                            onCheckUpdatesNow()
-                        },
-                        enabled = !isCheckingUpdate,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("settings_check_update_button")
-                    ) {
-                        if (isCheckingUpdate) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Comprobar ahora", maxLines = 1)
+                    if (isCheckingUpdate) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
-                    OutlinedButton(
-                        onClick = onSimulateUpdatePreview,
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Text("Probar aviso", maxLines = 1)
-                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Comprobar ahora", maxLines = 1)
                 }
             }
         }
@@ -716,7 +722,9 @@ private fun ChangeCredentialDialog(
                     label = { Text(method.pinLength?.let { "Nuevo PIN de $it dígitos" } ?: "Nueva contraseña") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(rememberImeBringIntoViewModifier(extraBottomMargin = 48.dp))
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
@@ -729,7 +737,9 @@ private fun ChangeCredentialDialog(
                     label = { Text("Confirmar credencial") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(rememberImeBringIntoViewModifier(extraBottomMargin = 48.dp))
                 )
                 if (error != null) {
                     Spacer(modifier = Modifier.height(6.dp))

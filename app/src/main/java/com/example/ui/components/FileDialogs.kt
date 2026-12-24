@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +63,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.Rose500
 import com.example.ui.util.formatDateTime
 import com.example.ui.util.formatFileSize
+import com.example.ui.util.rememberImeBringIntoViewModifier
 
 @Composable
 fun TextInputDialog(
@@ -516,7 +518,9 @@ fun FileDetailsDialog(
         title = { Text("Detalles e Integridad") },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DetailRow("Nombre", entry.name)
@@ -546,7 +550,9 @@ fun FileDetailsDialog(
                             label = { Text("Contraseña para verificar tag GCM") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(rememberImeBringIntoViewModifier(extraBottomMargin = 56.dp))
                         )
                     }
                     OutlinedButton(

@@ -1744,25 +1744,13 @@ class MiGestorViewModel(
         }
     }
 
-    fun simulateUpdateBannerPreview() {
-        val settings = securitySettings.value
-        _uiState.update {
-            it.copy(
-                bannerDismissed = false,
-                updateInfo = UpdateReleaseInfo(
-                    currentVersion = updateService.currentVersion,
-                    latestVersion = "v1.2.0",
-                    hasUpdate = true,
-                    releaseNotes = "Mejoras de velocidad en envíos directos, respaldo .mgbak y correcciones de estabilidad.",
-                    apkDownloadUrl = "https://github.com/${settings.githubOwner}/${settings.githubRepo}/releases/latest",
-                    publishedAt = "2026-12-24",
-                    isSimulated = true
-                )
-            )
-        }
-    }
-
     fun downloadUpdateApk(url: String) {
+        if (url.isBlank()) {
+            _uiState.update { state ->
+                state.copy(statusMessage = "Este lanzamiento aún no contiene un archivo .apk adjunto")
+            }
+            return
+        }
         runCatching { updateService.openApkDownload(url) }.onFailure {
             _uiState.update { state -> state.copy(statusMessage = "No se pudo abrir el enlace de descarga") }
         }

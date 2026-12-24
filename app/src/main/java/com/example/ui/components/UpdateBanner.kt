@@ -43,7 +43,7 @@ fun UpdateAvailableBanner(
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
-        visible = updateInfo != null && updateInfo.hasUpdate && !dismissed,
+        visible = updateInfo != null && updateInfo.hasUpdate && updateInfo.apkDownloadUrl.isNotBlank() && !dismissed,
         enter = expandVertically(),
         exit = shrinkVertically(),
         modifier = modifier

@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -58,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -397,14 +401,23 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
             val isExplorerSelecting = uiState.currentTab == MainTab.EXPLORAR && uiState.selectedIds.isNotEmpty()
+            val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = if (isExplorerSelecting) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
+                contentWindowInsets = if (isExplorerSelecting) {
+                    WindowInsets(0, 0, 0, 0)
+                } else {
+                    WindowInsets.safeDrawing.exclude(WindowInsets.ime)
+                },
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHostState,
-                        modifier = if (isExplorerSelecting) Modifier.navigationBarsPadding().padding(bottom = 72.dp) else Modifier
+                        modifier = when {
+                            isImeVisible -> Modifier.imePadding()
+                            isExplorerSelecting -> Modifier.navigationBarsPadding().padding(bottom = 72.dp)
+                            else -> Modifier
+                        }
                     )
                 },
                 topBar = {
@@ -437,7 +450,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                     }
                 },
                 bottomBar = {
-                    if (!useRail && !isExplorerSelecting) {
+                    if (!useRail && !isExplorerSelecting && !isImeVisible) {
                         MiGestorBottomBar(
                             currentTab = uiState.currentTab,
                             onSelectTab = { viewModel.selectTab(it) }
@@ -461,6 +474,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxSize()
+                            .imePadding()
                     ) {
                         UpdateAvailableBanner(
                             updateInfo = uiState.updateInfo,
@@ -704,7 +718,6 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onRestoreBackupClick = { backupRestoreLauncher.launch(arrayOf("*/*")) },
                                     onSaveGithubRepo = { owner, repo -> viewModel.setGithubRepo(owner, repo) },
                                     onCheckUpdatesNow = { viewModel.checkForUpdates(silent = false) },
-                                    onSimulateUpdatePreview = { viewModel.simulateUpdateBannerPreview() },
                                     onDownloadUpdateApk = { url -> viewModel.downloadUpdateApk(url) }
                                 )
                             }

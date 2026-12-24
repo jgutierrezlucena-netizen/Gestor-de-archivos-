@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -64,6 +65,7 @@ import com.example.services.ArchiveService
 import com.example.ui.theme.Amber500
 import com.example.ui.theme.Rose500
 import com.example.ui.util.formatFileSize
+import com.example.ui.util.rememberImeBringIntoViewModifier
 
 @Composable
 fun ArchiveExplorerModal(
@@ -101,6 +103,7 @@ fun ArchiveExplorerModal(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .safeDrawingPadding()
+                .imePadding()
         ) {
             // Top accent bar matching app theme
             Surface(
@@ -331,7 +334,9 @@ fun ArchiveExplorerModal(
                                         label = { Text("Clave (si está protegido)") },
                                         singleLine = true,
                                         visualTransformation = PasswordVisualTransformation(),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(rememberImeBringIntoViewModifier(extraBottomMargin = 48.dp))
                                     )
                                     Button(
                                         onClick = { onSelectArchive(targetEntry, passwordInput.ifBlank { null }) },

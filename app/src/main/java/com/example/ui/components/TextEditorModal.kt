@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
@@ -44,6 +45,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.Rose500
+import com.example.ui.util.rememberImeBringIntoViewModifier
 import com.example.ui.viewmodel.TextEditorTarget
 
 @Composable
@@ -76,6 +78,7 @@ fun TextEditorModal(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .safeDrawingPadding()
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
@@ -138,6 +141,7 @@ fun TextEditorModal(
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(rememberImeBringIntoViewModifier(extraBottomMargin = 32.dp))
                         .testTag("editor_filename_input")
                 )
 
@@ -176,7 +180,9 @@ fun TextEditorModal(
                                     label = { Text("Contraseña de cifrado .mgenc") },
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(rememberImeBringIntoViewModifier(extraBottomMargin = 32.dp))
                                 )
                             }
                         }

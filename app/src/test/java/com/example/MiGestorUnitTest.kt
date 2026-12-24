@@ -166,10 +166,11 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertTrue(updater.isNewerVersion("v1.0.0", "v1.0.1"))
-        assertTrue(updater.isNewerVersion("v1.0.0", "v2.0.0"))
-        assertFalse(updater.isNewerVersion("v1.0.0", "v1.0.0"))
-        assertFalse(updater.isNewerVersion("v1.2.0", "v1.1.9"))
+        assertEquals("v1.0.3", updater.currentVersion)
+        assertTrue(updater.isNewerVersion("v1.0.3", "v1.0.4"))
+        assertTrue(updater.isNewerVersion("v1.0.3", "v2.0.0"))
+        assertFalse(updater.isNewerVersion("v1.0.3", "v1.0.3"))
+        assertFalse(updater.isNewerVersion("v1.1.0", "v1.0.9"))
     }
 
     @Test
@@ -183,6 +184,8 @@ class MiGestorUnitTest {
         assertFalse(defaults.biometricEnabled)
         assertFalse(defaults.darkThemeEnabled)
         assertEquals(AccentPalette.ESMERALDA, defaults.accentPalette)
+        assertEquals("jgutierrezlucena-netizen", defaults.githubOwner)
+        assertEquals("Gestor-de-archivos-", defaults.githubRepo)
     }
 
     @Test

@@ -45,7 +45,12 @@ interface GitHubReleasesApi {
 
 class UpdateService(private val context: Context) {
 
-    val currentVersion: String = "v1.0.0"
+    companion object {
+        const val DEFAULT_GITHUB_OWNER = "jgutierrezlucena-netizen"
+        const val DEFAULT_GITHUB_REPO = "Gestor-de-archivos-"
+    }
+
+    val currentVersion: String = "v${com.example.BuildConfig.VERSION_NAME}"
 
     private val api: GitHubReleasesApi by lazy {
         val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
@@ -61,12 +66,18 @@ class UpdateService(private val context: Context) {
             .create(GitHubReleasesApi::class.java)
     }
 
-    suspend fun checkForUpdates(owner: String, repo: String): Result<UpdateReleaseInfo> =
+    suspend fun checkForUpdates(
+        owner: String = DEFAULT_GITHUB_OWNER,
+        repo: String = DEFAULT_GITHUB_REPO
+    ): Result<UpdateReleaseInfo> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val release = api.getLatestRelease(owner.trim(), repo.trim())
-                val apkAsset = release.assets.firstOrNull {
-                    it.name.endsWith(".apk", ignoreCase = true)
+                val safeOwner = owner.trim().ifEmpty { DEFAULT_GITHUB_OWNER }
+                val safeRepo = repo.trim().ifEmpty { DEFAULT_GITHUB_REPO }
+                val release = api.getLatestRelease(safeOwner, safeRepo)
+                val apkAsset = release.assets.firstOrNull { asset ->
+                    asset.name.endsWith(".apk", ignoreCase = true) &&
+                        asset.browserDownloadUrl.isNotBlank()
                 }
                 val latest = if (release.tagName.startsWith("v", ignoreCase = true)) {
                     release.tagName
@@ -79,14 +90,18 @@ class UpdateService(private val context: Context) {
                     hasUpdate = isNewerVersion(currentVersion, latest),
                     releaseNotes = release.body?.take(280)?.ifBlank { "Nueva versión disponible en GitHub Releases." }
                         ?: "Nueva versión disponible en GitHub Releases.",
-                    apkDownloadUrl = apkAsset?.browserDownloadUrl ?: release.htmlUrl,
+                    apkDownloadUrl = apkAsset?.browserDownloadUrl.orEmpty(),
                     publishedAt = release.publishedAt?.substringBefore('T') ?: ""
                 )
             }
         }
 
     fun openApkDownload(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        val cleanUrl = url.trim()
+        require(cleanUrl.startsWith("https://") || cleanUrl.startsWith("http://")) {
+            "No hay un archivo .apk disponible para descargar en este lanzamiento."
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)

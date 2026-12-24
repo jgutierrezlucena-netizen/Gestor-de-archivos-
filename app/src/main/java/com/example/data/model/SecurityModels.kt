@@ -104,8 +104,8 @@ data class SecuritySettings(
     val accentPalette: AccentPalette = AccentPalette.ESMERALDA,
     val hideRecentThumbnails: Boolean = false,
     val trashAutoPurge: TrashAutoPurge = TrashAutoPurge.DAYS_30,
-    val githubOwner: String = "migestor-app",
-    val githubRepo: String = "migestor-android"
+    val githubOwner: String = "jgutierrezlucena-netizen",
+    val githubRepo: String = "Gestor-de-archivos-"
 )
 
 data class LockoutState(
@@ -120,8 +120,7 @@ data class UpdateReleaseInfo(
     val hasUpdate: Boolean,
     val releaseNotes: String,
     val apkDownloadUrl: String,
-    val publishedAt: String,
-    val isSimulated: Boolean = false
+    val publishedAt: String
 )
 
 enum class AuthChallengeTarget {

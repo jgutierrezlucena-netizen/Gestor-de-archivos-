@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -61,6 +62,7 @@ import com.example.data.model.AuthChallenge
 import com.example.data.model.AuthMethod
 import com.example.data.model.SecuritySettings
 import com.example.ui.theme.Rose500
+import com.example.ui.util.rememberImeBringIntoViewModifier
 
 @Composable
 fun InitialSecuritySetupScreen(
@@ -87,7 +89,8 @@ fun InitialSecuritySetupScreen(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -235,6 +238,7 @@ fun InitialSecuritySetupScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(rememberImeBringIntoViewModifier(extraBottomMargin = 72.dp))
                         .testTag("setup_password_input")
                 )
                 Spacer(modifier = Modifier.height(12.dp))
@@ -246,6 +250,7 @@ fun InitialSecuritySetupScreen(
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(rememberImeBringIntoViewModifier(extraBottomMargin = 72.dp))
                         .testTag("setup_password_confirm_input")
                 )
                 if (errorMsg != null) {
@@ -443,6 +448,7 @@ fun GlobalLockScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(rememberImeBringIntoViewModifier(extraBottomMargin = 72.dp))
                         .testTag("lock_password_input")
                 )
                 if (errorMessage != null) {
@@ -515,6 +521,7 @@ fun AuthChallengeDialog(
                 .padding(horizontal = 20.dp)
                 .widthIn(max = 400.dp)
                 .fillMaxWidth()
+                .imePadding()
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
         ) {
             Column(
@@ -604,6 +611,7 @@ fun AuthChallengeDialog(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(rememberImeBringIntoViewModifier(extraBottomMargin = 64.dp))
                             .testTag("challenge_password_input")
                     )
                     if (errorMessage != null) {
