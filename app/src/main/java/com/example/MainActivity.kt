@@ -99,6 +99,8 @@ import com.example.ui.components.TextEditorModal
 import com.example.ui.components.TextInputDialog
 import com.example.ui.components.UpdateAvailableBanner
 import com.example.ui.components.WifiTransferModal
+import com.example.services.DirectRadarMode
+import com.example.ui.screens.DirectRadarScreen
 import com.example.ui.screens.ExplorerScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
@@ -126,7 +128,8 @@ class MainActivity : FragmentActivity() {
             fileService = container.fileService,
             shareService = container.shareService,
             updateService = container.updateService,
-            wifiTransferService = container.wifiTransferService
+            wifiTransferService = container.wifiTransferService,
+            directTransferService = container.directTransferService
         )
 
         setContent {
@@ -183,6 +186,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     val allFiles by viewModel.allFiles.collectAsStateWithLifecycle()
     val trashFiles by viewModel.trashFiles.collectAsStateWithLifecycle()
     val wifiState by viewModel.wifiState.collectAsStateWithLifecycle()
+    val directTransferState by viewModel.directTransferState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val privacyService = remember(context) {
@@ -293,6 +297,50 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     ) { uri ->
         if (uri != null) {
             activeDialog = ActiveDialog.RestoreBackupUriPrompt(uri)
+        }
+    }
+
+    val radarFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            drawerScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val stageDir = java.io.File(context.cacheDir, "radar_send").apply { mkdirs() }
+                val staged = uris.mapNotNull { uri ->
+                    runCatching {
+                        val cr = context.contentResolver
+                        var name = "archivo"
+                        var size = 0L
+                        cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                name = c.getString(0)?.takeIf { it.isNotBlank() } ?: "archivo"
+                                size = if (!c.isNull(1)) c.getLong(1) else 0L
+                            }
+                        }
+                        val dest = java.io.File(stageDir, name)
+                        cr.openInputStream(uri)?.use { inp ->
+                            dest.outputStream().use { out -> inp.copyTo(out) }
+                        } ?: return@runCatching null
+                        val mime = cr.getType(uri) ?: "*/*"
+                        FileEntryEntity(
+                            id = "radar_${java.util.UUID.randomUUID()}",
+                            name = name,
+                            parentId = null,
+                            isFolder = false,
+                            mimeType = mime,
+                            sizeBytes = if (size > 0L) size else dest.length(),
+                            createdAt = System.currentTimeMillis(),
+                            modifiedAt = System.currentTimeMillis(),
+                            diskPath = dest.absolutePath
+                        )
+                    }.getOrNull()
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (staged.isNotEmpty()) {
+                        viewModel.setDirectRadarQueuedFiles(staged)
+                    }
+                }
+            }
         }
     }
 
@@ -503,7 +551,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onOpenCleanupClick = { viewModel.openCleanupDialog() },
                                     onOpenVaultClick = { viewModel.selectTab(MainTab.BOVEDA) },
                                     onOpenArchiveExplorerClick = { viewModel.openArchiveExplorer(null) },
-                                    onOpenSenderClick = { viewModel.openSenderModal() },
+                                    onOpenSenderClick = {
+                                        viewModel.openDirectRadar(files = emptyList(), mode = DirectRadarMode.SEND)
+                                    },
                                     onOpenTextEditorClick = { viewModel.openNewTextEditor(inVault = false) },
                                     onOpenNetworkClick = { viewModel.openNetworkModal() },
                                     onOpenTrashClick = { viewModel.selectTab(MainTab.PAPELERA) },
@@ -568,7 +618,10 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                         importIntoVaultTarget = false
                                         documentPickerLauncher.launch(arrayOf("*/*"))
                                     },
-                                    onShareEntries = { viewModel.shareEntries(it) },
+                                    onShareEntries = { entries ->
+                                        val filesOnly = entries.filter { !it.isFolder && !it.inTrash }
+                                        viewModel.openDirectRadar(files = filesOnly, mode = DirectRadarMode.SEND)
+                                    },
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onColorTagClick = { activeDialog = ActiveDialog.PickColorTag(it) },
                                     onEditText = { viewModel.openEditTextFile(it) },
@@ -847,7 +900,33 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         )
     }
 
-    // Remitente quick modal
+    // Full-screen Radar Direct Send / Receive (theme-colored)
+    if (uiState.showDirectRadar) {
+        DirectRadarScreen(
+            state = directTransferState,
+            queuedFiles = uiState.directRadarQueuedFiles,
+            onBack = { viewModel.closeDirectRadar() },
+            onSwitchMode = { mode -> viewModel.switchDirectRadarMode(mode) },
+            onSendToPeer = { peer -> viewModel.sendDirectToPeer(peer) },
+            onCancelTransfer = { viewModel.cancelDirectTransfer() },
+            onPickFilesClick = { radarFilePickerLauncher.launch(arrayOf("*/*")) },
+            onShareViaAndroidSheet = {
+                val queued = uiState.directRadarQueuedFiles
+                if (queued.isNotEmpty()) {
+                    viewModel.shareEntries(queued)
+                } else {
+                    radarFilePickerLauncher.launch(arrayOf("*/*"))
+                }
+            },
+            onOpenQrIpFallback = {
+                viewModel.closeDirectRadar()
+                viewModel.openWifiTransferDialog()
+            },
+            onClearFeedback = { viewModel.clearDirectFeedback() }
+        )
+    }
+
+    // Remitente quick modal (kept for legacy references)
     if (uiState.showSenderModal) {
         SenderToolModal(
             recentFiles = recentFiles,

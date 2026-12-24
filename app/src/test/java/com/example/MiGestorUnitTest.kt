@@ -166,12 +166,24 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.6", updater.currentVersion)
-        assertTrue(updater.isNewerVersion("1.0.6", "v1.0.7"))
-        assertTrue(updater.isNewerVersion("v1.0.6", "v2.0.0"))
-        assertFalse(updater.isNewerVersion("v1.0.6", "1.0.6"))
+        assertEquals("v1.0.7", updater.currentVersion)
+        assertTrue(updater.isNewerVersion("1.0.7", "v1.0.8"))
+        assertTrue(updater.isNewerVersion("v1.0.7", "v2.0.0"))
+        assertFalse(updater.isNewerVersion("v1.0.7", "1.0.7"))
         assertFalse(updater.isNewerVersion("v1.1.0", "v1.0.9"))
         assertEquals("Error 404: repo privado o sin releases", UpdateService.formatHttpError(404, "Not Found"))
+    }
+
+    @Test
+    fun `default explorer sort places folders A-Z then files newest first`() {
+        val sample = listOf(
+            com.example.data.model.FileEntryEntity(id = "f1", name = "viejo.txt", parentId = null, isFolder = false, mimeType = "text/plain", sizeBytes = 10, createdAt = 1000, modifiedAt = 1000),
+            com.example.data.model.FileEntryEntity(id = "d2", name = "zeta", parentId = null, isFolder = true, mimeType = "inode/directory", sizeBytes = 0, createdAt = 2000, modifiedAt = 9999),
+            com.example.data.model.FileEntryEntity(id = "f2", name = "nuevo.txt", parentId = null, isFolder = false, mimeType = "text/plain", sizeBytes = 20, createdAt = 5000, modifiedAt = 5000),
+            com.example.data.model.FileEntryEntity(id = "d1", name = "Alpha", parentId = null, isFolder = true, mimeType = "inode/directory", sizeBytes = 0, createdAt = 1000, modifiedAt = 1000)
+        )
+        val sorted = com.example.ui.viewmodel.MiGestorViewModel.sortExplorerDefault(sample)
+        assertEquals(listOf("Alpha", "zeta", "nuevo.txt", "viejo.txt"), sorted.map { it.name })
     }
 
     @Test

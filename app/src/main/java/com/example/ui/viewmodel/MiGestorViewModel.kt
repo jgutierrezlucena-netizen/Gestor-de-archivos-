@@ -30,6 +30,10 @@ import com.example.data.model.ZipCompressionLevel
 import com.example.services.ArchiveService
 import com.example.services.AuthService
 import com.example.services.CredentialVerifyResult
+import com.example.services.DirectRadarMode
+import com.example.services.DirectTransferService
+import com.example.services.DirectTransferState
+import com.example.services.DiscoveredPeer
 import com.example.services.FileService
 import com.example.services.ShareService
 import com.example.services.StorageStats
@@ -95,7 +99,7 @@ data class MiGestorUiState(
     val showGlobalSearchModal: Boolean = false,
     val hasAllFilesAccess: Boolean = false,
     val isUsingRealStorage: Boolean = false,
-    val sortField: SortField = SortField.NAME,
+    val sortField: SortField = SortField.DEFAULT,
     val sortAscending: Boolean = true,
     val viewMode: ViewMode = ViewMode.GRID,
     val selectedIds: Set<String> = emptySet(),
@@ -119,6 +123,8 @@ data class MiGestorUiState(
     val showCleanupDialog: Boolean = false,
     val showWifiDialog: Boolean = false,
     val showSenderModal: Boolean = false,
+    val showDirectRadar: Boolean = false,
+    val directRadarQueuedFiles: List<FileEntryEntity> = emptyList(),
     val showNetworkModal: Boolean = false,
     val showAllToolsModal: Boolean = false,
     val storageStats: StorageStats = StorageStats(0L, 0L, 1L, 0L),
@@ -136,11 +142,15 @@ class MiGestorViewModel(
     private val fileService: FileService,
     private val shareService: ShareService,
     private val updateService: UpdateService,
-    private val wifiTransferService: WifiTransferService
+    private val wifiTransferService: WifiTransferService,
+    private val directTransferService: DirectTransferService? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(MiGestorUiState())
     val uiState: StateFlow<MiGestorUiState> = _uiState.asStateFlow()
+
+    val directTransferState: StateFlow<DirectTransferState> =
+        directTransferService?.state ?: MutableStateFlow(DirectTransferState()).asStateFlow()
 
     val securitySettings: StateFlow<SecuritySettings> = authService.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -763,8 +773,13 @@ class MiGestorViewModel(
 
     fun setSort(field: SortField) {
         _uiState.update { state ->
-            if (state.sortField == field) state.copy(sortAscending = !state.sortAscending)
-            else state.copy(sortField = field, sortAscending = true)
+            if (field == SortField.DEFAULT) {
+                state.copy(sortField = SortField.DEFAULT, sortAscending = true)
+            } else if (state.sortField == field) {
+                state.copy(sortAscending = !state.sortAscending)
+            } else {
+                state.copy(sortField = field, sortAscending = true)
+            }
         }
     }
 
@@ -1499,6 +1514,53 @@ class MiGestorViewModel(
     fun openSenderModal() { _uiState.update { it.copy(showSenderModal = true) } }
     fun closeSenderModal() { _uiState.update { it.copy(showSenderModal = false) } }
 
+    // --- Direct LAN Radar Send / Receive ---
+
+    fun openDirectRadar(
+        files: List<FileEntryEntity> = emptyList(),
+        mode: DirectRadarMode = DirectRadarMode.SEND
+    ) {
+        val shareable = files.filter { !it.isFolder && !it.inTrash }
+        _uiState.update {
+            it.copy(
+                showSenderModal = false,
+                showDirectRadar = true,
+                directRadarQueuedFiles = shareable
+            )
+        }
+        directTransferService?.start(viewModelScope, mode)
+    }
+
+    fun closeDirectRadar() {
+        directTransferService?.stop()
+        _uiState.update { it.copy(showDirectRadar = false) }
+    }
+
+    fun setDirectRadarQueuedFiles(files: List<FileEntryEntity>) {
+        _uiState.update { it.copy(directRadarQueuedFiles = files.filter { f -> !f.isFolder && !f.inTrash }) }
+    }
+
+    fun switchDirectRadarMode(mode: DirectRadarMode) {
+        directTransferService?.switchMode(viewModelScope, mode)
+    }
+
+    fun sendDirectToPeer(peer: DiscoveredPeer) {
+        val queued = _uiState.value.directRadarQueuedFiles
+        if (queued.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "Primero elige al menos un archivo para enviar") }
+            return
+        }
+        directTransferService?.sendFilesToPeer(viewModelScope, peer, queued)
+    }
+
+    fun cancelDirectTransfer() {
+        directTransferService?.cancelActiveTransfer()
+    }
+
+    fun clearDirectFeedback() {
+        directTransferService?.clearFeedback()
+    }
+
     fun openNetworkModal() { _uiState.update { it.copy(showNetworkModal = true) } }
     fun closeNetworkModal() { _uiState.update { it.copy(showNetworkModal = false) } }
 
@@ -2004,7 +2066,11 @@ class MiGestorViewModel(
         field: SortField,
         ascending: Boolean
     ): List<FileEntryEntity> {
+        if (field == SortField.DEFAULT) {
+            return sortExplorerDefault(items)
+        }
         val comparator = when (field) {
+            SortField.DEFAULT -> compareBy<FileEntryEntity> { it.name.lowercase() }
             SortField.NAME -> compareBy<FileEntryEntity> { it.name.lowercase() }
             SortField.DATE -> compareBy<FileEntryEntity> { it.modifiedAt }
             SortField.SIZE -> compareBy<FileEntryEntity> { it.sizeBytes }
@@ -2019,12 +2085,28 @@ class MiGestorViewModel(
         return folders + files
     }
 
+    companion object {
+        /**
+         * Default real ordering across Explorer and subfolders:
+         * Folders first alphabetically A-Z (case-insensitive),
+         * then files ordered by modifiedAt descending (newest first).
+         */
+        fun sortExplorerDefault(items: List<FileEntryEntity>): List<FileEntryEntity> {
+            val folders = items.filter { it.isFolder }
+                .sortedBy { it.name.lowercase() }
+            val files = items.filter { !it.isFolder }
+                .sortedWith(compareByDescending<FileEntryEntity> { it.modifiedAt }.thenBy { it.name.lowercase() })
+            return folders + files
+        }
+    }
+
     class Factory(
         private val authService: AuthService,
         private val fileService: FileService,
         private val shareService: ShareService,
         private val updateService: UpdateService,
-        private val wifiTransferService: WifiTransferService
+        private val wifiTransferService: WifiTransferService,
+        private val directTransferService: DirectTransferService? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2033,7 +2115,8 @@ class MiGestorViewModel(
                 fileService = fileService,
                 shareService = shareService,
                 updateService = updateService,
-                wifiTransferService = wifiTransferService
+                wifiTransferService = wifiTransferService,
+                directTransferService = directTransferService
             ) as T
         }
     }

@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.data.local.AppDatabase
 import com.example.services.AuthService
+import com.example.services.DirectTransferService
 import com.example.services.FileService
 import com.example.services.PrivacyService
 import com.example.services.ShareService
@@ -17,6 +18,7 @@ class AppContainer(application: Application) {
     val shareService: ShareService by lazy { ShareService(application, database.shareHistoryDao()) }
     val updateService: UpdateService by lazy { UpdateService(application) }
     val privacyService: PrivacyService by lazy { PrivacyService() }
+    val directTransferService: DirectTransferService by lazy { DirectTransferService(application) }
     val wifiTransferService: WifiTransferService by lazy {
         WifiTransferService { runBlocking { database.fileItemDao().getAllNow() } }
     }

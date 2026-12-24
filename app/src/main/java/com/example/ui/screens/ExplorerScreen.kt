@@ -345,15 +345,20 @@ fun ExplorerScreen(
                         // Compact storage usage percentage tag on right
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
                             modifier = Modifier
                                 .padding(start = 8.dp)
+                                .border(
+                                    width = 0.8.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                                    shape = CircleShape
+                                )
                                 .testTag("storage_percent_pill")
                         ) {
                             Text(
                                 text = "$storageUsedPercent%",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )

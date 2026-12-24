@@ -39,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -51,8 +52,6 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.FileEntryEntity
 import com.example.ui.theme.Amber500
-import com.example.ui.theme.ExplorerFolderBlue
-import com.example.ui.theme.ExplorerFolderBlueBack
 import java.io.File
 
 /**
@@ -75,7 +74,8 @@ fun systemFolderGlyph(folderName: String): ImageVector? {
 }
 
 /**
- * Crisp flat light-blue folder icon with optional small white inner glyph for system folders.
+ * Flat folder icon tinted dynamically from the active app theme's primary color,
+ * with a small white interior glyph for common system folders.
  */
 @Composable
 fun FlatSystemFolderIcon(
@@ -86,8 +86,11 @@ fun FlatSystemFolderIcon(
     modifier: Modifier = Modifier
 ) {
     val glyph = systemFolderGlyph(folderName)
-    val backColor = if (isHidden) ExplorerFolderBlueBack.copy(alpha = 0.65f) else ExplorerFolderBlueBack
-    val frontColor = if (isHidden) ExplorerFolderBlue.copy(alpha = 0.72f) else ExplorerFolderBlue
+    val primary = MaterialTheme.colorScheme.primary
+    val darkenedTab = lerp(primary, Color.Black, 0.20f)
+    val softenedFront = lerp(primary, Color.White, 0.14f)
+    val backColor = if (isHidden) darkenedTab.copy(alpha = 0.62f) else darkenedTab
+    val frontColor = if (isHidden) softenedFront.copy(alpha = 0.68f) else softenedFront
 
     Box(
         modifier = modifier.size(size),
@@ -128,7 +131,7 @@ fun FlatSystemFolderIcon(
             Icon(
                 imageVector = glyph,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.95f),
+                tint = Color.White.copy(alpha = 0.96f),
                 modifier = Modifier
                     .offset(y = (size * 0.08f))
                     .size(size * 0.38f)
@@ -166,7 +169,7 @@ fun FlatSystemFolderIcon(
                 Icon(
                     imageVector = Icons.Default.VisibilityOff,
                     contentDescription = "Carpeta oculta",
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = primary,
                     modifier = Modifier.size(11.dp)
                 )
             }
@@ -175,7 +178,8 @@ fun FlatSystemFolderIcon(
 }
 
 /**
- * Compact 4-column tile used in the Explorer (Local) screen on a clean white background.
+ * Compact 4-column tile used in the Explorer (Local) screen on a clean white background,
+ * themed dynamically with the active primary accent color.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -187,6 +191,7 @@ fun ExplorerCompactGridTile(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val primary = MaterialTheme.colorScheme.primary
     val (fileIcon, fileTint) = fileIconAndColor(entry)
     val showImageThumb = !entry.isFolder && !entry.inTrash &&
         entry.mimeType.startsWith("image/") && entry.diskPath != null
@@ -201,7 +206,7 @@ fun ExplorerCompactGridTile(
             )
             .border(
                 width = if (isSelected) 1.5.dp else 0.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                color = if (isSelected) primary else Color.Transparent,
                 shape = RoundedCornerShape(12.dp)
             )
             .combinedClickable(
@@ -232,7 +237,7 @@ fun ExplorerCompactGridTile(
                             .clip(RoundedCornerShape(10.dp))
                             .border(
                                 width = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = primary.copy(alpha = 0.25f),
                                 shape = RoundedCornerShape(10.dp)
                             )
                     ) {
@@ -249,7 +254,12 @@ fun ExplorerCompactGridTile(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(fileTint.copy(alpha = 0.14f)),
+                            .background(fileTint.copy(alpha = 0.14f))
+                            .border(
+                                width = 0.6.dp,
+                                color = fileTint.copy(alpha = 0.24f),
+                                shape = RoundedCornerShape(12.dp)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -269,12 +279,12 @@ fun ExplorerCompactGridTile(
                         .size(20.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isSelected) MaterialTheme.colorScheme.primary
+                            if (isSelected) primary
                             else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
                         )
                         .border(
                             width = 1.5.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary
+                            color = if (isSelected) primary
                             else MaterialTheme.colorScheme.outline,
                             shape = CircleShape
                         ),

@@ -14,6 +14,7 @@ enum class TrashAutoPurge(val labelEs: String, val days: Int) {
 }
 
 enum class SortField(val labelEs: String) {
+    DEFAULT("Predeterminado (Carpetas A-Z / Recientes)"),
     NAME("Nombre"),
     DATE("Fecha"),
     SIZE("Tamaño"),

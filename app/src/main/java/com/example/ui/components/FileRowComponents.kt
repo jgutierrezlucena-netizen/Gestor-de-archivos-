@@ -72,21 +72,23 @@ import com.example.ui.util.formatFileSize
 import com.example.ui.util.formatShortDate
 import java.io.File
 
+@Composable
 fun fileIconAndColor(entry: FileEntryEntity): Pair<ImageVector, Color> {
+    val primary = MaterialTheme.colorScheme.primary
     if (entry.isFolder) {
-        return Icons.Default.Folder to FolderAmber
+        return Icons.Default.Folder to primary
     }
     if (entry.isEncryptedPackage || entry.name.endsWith(".mgenc", true) || entry.name.endsWith(".mgbak", true)) {
-        return Icons.Default.EnhancedEncryption to EmeraldPrimary
+        return Icons.Default.EnhancedEncryption to primary
     }
     return when (entry.category) {
-        FileCategory.IMAGES.name -> Icons.Default.Image to ToolYellow
-        FileCategory.VIDEOS.name -> Icons.Default.VideoFile to ToolPurple
-        FileCategory.AUDIO.name -> Icons.Default.AudioFile to Cyan500
-        FileCategory.APKS.name -> Icons.Default.Android to Emerald500
-        FileCategory.ARCHIVES.name -> Icons.Default.FolderZip to Amber500
-        FileCategory.DOCUMENTS.name -> Icons.Default.Description to EmeraldPrimary
-        else -> Icons.Default.InsertDriveFile to Color(0xFF64748B)
+        FileCategory.IMAGES.name -> Icons.Default.Image to primary.copy(alpha = 0.88f)
+        FileCategory.VIDEOS.name -> Icons.Default.VideoFile to primary.copy(alpha = 0.94f)
+        FileCategory.AUDIO.name -> Icons.Default.AudioFile to primary.copy(alpha = 0.82f)
+        FileCategory.APKS.name -> Icons.Default.Android to primary
+        FileCategory.ARCHIVES.name -> Icons.Default.FolderZip to primary.copy(alpha = 0.86f)
+        FileCategory.DOCUMENTS.name -> Icons.Default.Description to primary
+        else -> Icons.Default.InsertDriveFile to primary.copy(alpha = 0.72f)
     }
 }
 
