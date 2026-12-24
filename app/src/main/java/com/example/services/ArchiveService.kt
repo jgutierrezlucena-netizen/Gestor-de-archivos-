@@ -37,7 +37,7 @@ object ArchiveService {
 
     private val supportedExtensions = listOf(
         ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz",
-        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".jar", ".apk"
+        ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".jar"
     )
 
     private val RAR5_SIGNATURE = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00)
