@@ -354,7 +354,7 @@ fun MiGestorDrawerSheet(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Explorador y Bóveda v$currentVersion",
+                                text = "Explorador y Bóveda v${currentVersion.trimStart('v', 'V')}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.85f)
                             )

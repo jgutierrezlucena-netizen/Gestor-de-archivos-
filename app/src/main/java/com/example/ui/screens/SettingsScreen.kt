@@ -515,7 +515,11 @@ fun SettingsScreen(
                 ) {
                     Column {
                         Text("Versión instalada", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("MiGestor $currentVersion", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "MiGestor v${com.example.BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                     when {
                         updateInfo != null && updateInfo.hasUpdate && updateInfo.apkDownloadUrl.isNotBlank() -> {
