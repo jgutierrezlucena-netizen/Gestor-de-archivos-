@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.DriveFileMove
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -75,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.ArchiveExtractMode
 import com.example.data.model.ColorTag
 import com.example.data.model.ExternalStorageStatus
 import com.example.data.model.FileCategory
@@ -82,6 +85,7 @@ import com.example.data.model.FileEntryEntity
 import com.example.data.model.SortField
 import com.example.data.model.StorageSource
 import com.example.data.model.ViewMode
+import com.example.services.ArchiveService
 import com.example.ui.components.ExplorerCompactGridTile
 import com.example.ui.components.FileEntryListRow
 import com.example.ui.components.StoragePermissionBanner
@@ -145,6 +149,7 @@ fun ExplorerScreen(
     onPinShortcuts: (List<String>) -> Unit,
     onCompressIds: (List<String>) -> Unit,
     onExtractZip: (FileEntryEntity) -> Unit,
+    onExtractArchiveDirect: (FileEntryEntity, ArchiveExtractMode) -> Unit = { _, _ -> },
     onImagesToPdfClick: (List<FileEntryEntity>) -> Unit,
     onDetailsEntry: (FileEntryEntity) -> Unit,
     onDeleteIds: (List<String>) -> Unit,
@@ -501,6 +506,8 @@ fun ExplorerScreen(
                             onHideToggleClick = { onHideToggleFolder(entry) },
                             onZipClick = { onCompressIds(listOf(entry.id)) },
                             onExtractZipClick = { onExtractZip(entry) },
+                            onExtractHereClick = { onExtractArchiveDirect(entry, ArchiveExtractMode.SAME_FOLDER) },
+                            onExtractToFolderClick = { onExtractArchiveDirect(entry, ArchiveExtractMode.SUBFOLDER) },
                             onDetailsClick = { onDetailsEntry(entry) },
                             onDeleteClick = { onDeleteIds(listOf(entry.id)) },
                             onToggleSelect = { onToggleSelect(entry.id) }
@@ -595,11 +602,39 @@ fun ExplorerScreen(
                         label = "Mover / Copiar a...",
                         onClick = { showMoreMenu = false; onMoveCopyPicker(selectedIds.toList()) }
                     )
-                    MoreMenuRow(
-                        icon = Icons.Default.FolderZip,
-                        label = "Comprimir en ZIP",
-                        onClick = { showMoreMenu = false; onCompressIds(selectedIds.toList()) }
-                    )
+                    if (selectedList.size == 1 && !selectedList.first().isFolder && ArchiveService.isArchiveFilename(selectedList.first().name)) {
+                        val singleArchive = selectedList.first()
+                        MoreMenuRow(
+                            icon = Icons.Default.Unarchive,
+                            label = "Extraer aquí",
+                            onClick = {
+                                showMoreMenu = false
+                                onExtractArchiveDirect(singleArchive, ArchiveExtractMode.SAME_FOLDER)
+                            }
+                        )
+                        MoreMenuRow(
+                            icon = Icons.Default.CreateNewFolder,
+                            label = "Extraer en una carpeta",
+                            onClick = {
+                                showMoreMenu = false
+                                onExtractArchiveDirect(singleArchive, ArchiveExtractMode.SUBFOLDER)
+                            }
+                        )
+                        MoreMenuRow(
+                            icon = Icons.Default.FolderZip,
+                            label = "Ver contenido",
+                            onClick = {
+                                showMoreMenu = false
+                                onExtractZip(singleArchive)
+                            }
+                        )
+                    } else {
+                        MoreMenuRow(
+                            icon = Icons.Default.FolderZip,
+                            label = "Comprimir en ZIP",
+                            onClick = { showMoreMenu = false; onCompressIds(selectedIds.toList()) }
+                        )
+                    }
                     if (selectedList.size == 1 && !selectedList.first().isFolder) {
                         val single = selectedList.first()
                         MoreMenuRow(

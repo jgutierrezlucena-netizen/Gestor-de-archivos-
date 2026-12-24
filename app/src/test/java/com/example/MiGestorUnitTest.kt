@@ -166,10 +166,10 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.8", updater.currentVersion)
-        assertTrue(updater.isNewerVersion("1.0.8", "v1.0.9"))
-        assertTrue(updater.isNewerVersion("v1.0.8", "v2.0.0"))
-        assertFalse(updater.isNewerVersion("v1.0.8", "1.0.8"))
+        assertEquals("v1.0.9", updater.currentVersion)
+        assertTrue(updater.isNewerVersion("1.0.9", "v1.0.10"))
+        assertTrue(updater.isNewerVersion("v1.0.9", "v2.0.0"))
+        assertFalse(updater.isNewerVersion("v1.0.9", "1.0.9"))
         assertFalse(updater.isNewerVersion("v1.1.0", "v1.0.9"))
         assertEquals("Error 404: repo privado o sin releases", UpdateService.formatHttpError(404, "Not Found"))
     }
@@ -365,5 +365,42 @@ class MiGestorUnitTest {
 
         val tgzExtracted = com.example.services.ArchiveService.extractArchiveToMap(tgzFile, tgzFile.name).getOrThrow()
         assertEquals("Hola TAR.GZ", tgzExtracted.first().second.toString(Charsets.UTF_8))
+
+        // Disk-streaming extraction for .zip and .tar.gz + Zip Slip rejection
+        val plainZip = File(cache, "plain_stream.zip")
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(plainZip)).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("sub/hola.txt"))
+            zos.write("Extraido a disco".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val zipOutDir = File(cache, "out_zip_stream_${System.currentTimeMillis()}").apply { mkdirs() }
+        val zipSummary = com.example.services.ArchiveService.extractArchiveToDirectory(plainZip, zipOutDir).getOrThrow()
+        assertEquals(1, zipSummary.extractedFiles)
+        assertEquals("Extraido a disco", File(zipOutDir, "sub/hola.txt").readText(Charsets.UTF_8))
+
+        val tgzOutDir = File(cache, "out_tgz_stream_${System.currentTimeMillis()}").apply { mkdirs() }
+        val tgzSummary = com.example.services.ArchiveService.extractArchiveToDirectory(tgzFile, tgzOutDir).getOrThrow()
+        assertEquals(1, tgzSummary.extractedFiles)
+        assertEquals("Hola TAR.GZ", File(tgzOutDir, "nota.txt").readText(Charsets.UTF_8))
+
+        // Zip Slip guard must reject "../evil.txt"
+        val slipZip = File(cache, "slip.zip")
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(slipZip)).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("../evil.txt"))
+            zos.write("bad".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val slipOutDir = File(cache, "out_slip_${System.currentTimeMillis()}").apply { mkdirs() }
+        val slipRes = com.example.services.ArchiveService.extractArchiveToDirectory(slipZip, slipOutDir)
+        assertTrue("Expected Zip Slip to be rejected", slipRes.isFailure)
+        assertTrue(slipRes.exceptionOrNull() is SecurityException)
+
+        assertEquals("mi_respaldo", com.example.services.ArchiveService.stripArchiveExtension("mi_respaldo.tar.gz"))
+        assertEquals("fotos", com.example.services.ArchiveService.stripArchiveExtension("fotos.zip"))
+
+        zipOutDir.deleteRecursively()
+        tgzOutDir.deleteRecursively()
+        slipOutDir.deleteRecursively()
+        Unit
     }
 }

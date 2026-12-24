@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.migestor.vkqzmp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 8
-    versionName = "1.0.8"
+    versionCode = 9
+    versionName = "1.0.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -131,6 +131,8 @@ dependencies {
   implementation(libs.zip4j)
   implementation(libs.commons.compress)
   implementation(libs.xz)
+  implementation(libs.junrar)
+  implementation(libs.slf4j.nop)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

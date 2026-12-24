@@ -116,6 +116,7 @@ data class MiGestorUiState(
     val archiveInspection: ArchiveInspectionResult? = null,
     val isInspectingArchive: Boolean = false,
     val archiveProgress: Float? = null,
+    val archiveProgressLabel: String? = null,
     val archiveError: String? = null,
     val cleanupScanResult: CleanupScanResult? = null,
     val isScanningCleanup: Boolean = false,
@@ -1388,6 +1389,7 @@ class MiGestorViewModel(
                 archiveTargetEntry = entry,
                 archiveInspection = null,
                 archiveProgress = null,
+                archiveProgressLabel = null,
                 archiveError = null
             )
         }
@@ -1403,6 +1405,7 @@ class MiGestorViewModel(
                 archiveTargetEntry = null,
                 archiveInspection = null,
                 archiveProgress = null,
+                archiveProgressLabel = null,
                 archiveError = null
             )
         }
@@ -1440,7 +1443,18 @@ class MiGestorViewModel(
         selectedPaths: Set<String>? = null,
         password: String? = null
     ) {
-        _uiState.update { it.copy(archiveProgress = 0.05f, archiveError = null) }
+        val actionLabel = when (mode) {
+            ArchiveExtractMode.SAME_FOLDER -> "Extrayendo ${entry.name} aquí..."
+            ArchiveExtractMode.SUBFOLDER -> "Extrayendo ${entry.name} en carpeta..."
+            ArchiveExtractMode.CUSTOM_DESTINATION -> "Extrayendo ${entry.name}..."
+        }
+        _uiState.update {
+            it.copy(
+                archiveProgress = 0.04f,
+                archiveProgressLabel = actionLabel,
+                archiveError = null
+            )
+        }
         viewModelScope.launch {
             val res = fileService.extractArchiveEntry(
                 entryId = entry.id,
@@ -1451,19 +1465,34 @@ class MiGestorViewModel(
                 password = password,
                 onProgress = { p -> _uiState.update { it.copy(archiveProgress = p) } }
             )
+            // Refresh current real directory if applicable so extracted items appear immediately
+            val currentExplorerFolder = _uiState.value.explorerFolderId?.let { id ->
+                allFiles.value.firstOrNull { it.id == id }
+            }
+            if (currentExplorerFolder != null && currentExplorerFolder.id.startsWith("real_")) {
+                fileService.syncRealDirectory(currentExplorerFolder)
+            } else if (_uiState.value.isUsingRealStorage && _uiState.value.explorerFolderId == null) {
+                fileService.syncRealDeviceStorage()
+            }
             refreshStorageStats()
             _uiState.update { state ->
                 res.fold(
-                    onSuccess = { count ->
+                    onSuccess = { extractRes ->
                         state.copy(
+                            selectedIds = emptySet(),
                             archiveProgress = null,
-                            statusMessage = "Extraído(s) $count archivo(s) de ${entry.name}"
+                            archiveProgressLabel = null,
+                            archiveError = null,
+                            statusMessage = "Extraído(s) ${extractRes.extractedCount} archivo(s) en ${extractRes.destinationPath}"
                         )
                     },
                     onFailure = { e ->
+                        val msg = e.localizedMessage ?: e.message ?: "Error al descomprimir (verifica la contraseña)"
                         state.copy(
                             archiveProgress = null,
-                            archiveError = e.message ?: "Error al descomprimir (verifica la contraseña)"
+                            archiveProgressLabel = null,
+                            archiveError = msg,
+                            statusMessage = msg
                         )
                     }
                 )
@@ -1478,7 +1507,7 @@ class MiGestorViewModel(
         level: ZipCompressionLevel = ZipCompressionLevel.NORMAL,
         password: String? = null
     ) {
-        _uiState.update { it.copy(archiveProgress = 0.1f) }
+        _uiState.update { it.copy(archiveProgress = 0.1f, archiveProgressLabel = "Comprimiendo en $zipName...") }
         viewModelScope.launch {
             val parentId = if (inVault) _uiState.value.vaultFolderId else _uiState.value.explorerFolderId
             val res = fileService.compressToZipAdvanced(
@@ -1495,6 +1524,7 @@ class MiGestorViewModel(
                 it.copy(
                     selectedIds = emptySet(),
                     archiveProgress = null,
+                    archiveProgressLabel = null,
                     statusMessage = res.fold(
                         onSuccess = { z -> "Comprimido en ${z.name}" },
                         onFailure = { e -> "Error al comprimir: ${e.message}" }

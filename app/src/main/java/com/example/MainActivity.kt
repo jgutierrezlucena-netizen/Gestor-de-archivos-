@@ -77,6 +77,7 @@ import com.example.services.StoragePermissionHelper
 import com.example.ui.components.AllToolsModal
 import com.example.ui.components.ArchiveExplorerModal
 import com.example.ui.components.AuthChallengeDialog
+import com.example.ui.components.ExtractionProgressDialog
 import com.example.ui.components.BulkRenameDialog
 import com.example.ui.components.CleanupCenterDialog
 import com.example.ui.components.ColorTagPickerDialog
@@ -653,6 +654,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onPinShortcuts = { ids -> viewModel.pinShortcuts(ids) },
                                     onCompressIds = { activeDialog = ActiveDialog.CompressZip(it, inVault = false) },
                                     onExtractZip = { viewModel.openArchiveExplorer(it) },
+                                    onExtractArchiveDirect = { entry, mode ->
+                                        viewModel.extractArchive(entry, mode)
+                                    },
                                     onImagesToPdfClick = { imgs ->
                                         activeDialog = ActiveDialog.ImagesToPdf(imgs.map { it.id }, inVault = false)
                                     },
@@ -897,6 +901,15 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                 viewModel.selectTab(MainTab.EXPLORAR)
             },
             onDismiss = { viewModel.closeArchiveExplorer() }
+        )
+    }
+
+    // Standalone extraction/compression progress dialog when triggered from Explorer directly
+    val directProgress = uiState.archiveProgress
+    if (directProgress != null && !uiState.showArchiveModal) {
+        ExtractionProgressDialog(
+            label = uiState.archiveProgressLabel ?: "Extrayendo archivos...",
+            progress = directProgress
         )
     }
 

@@ -45,6 +45,8 @@ zxingCore = "3.5.3"
 zip4j = "2.11.5"
 commonsCompress = "1.25.0"
 xz = "1.10"
+junrar = "7.5.5"
+slf4jNop = "1.7.36"
 
 
 [libraries]
@@ -104,6 +106,8 @@ zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCo
 zip4j = { group = "net.lingala.zip4j", name = "zip4j", version.ref = "zip4j" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
+junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
+slf4j-nop = { group = "org.slf4j", name = "slf4j-nop", version.ref = "slf4jNop" }
 
 
 [plugins]

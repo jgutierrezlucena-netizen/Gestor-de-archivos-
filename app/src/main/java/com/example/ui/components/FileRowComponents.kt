@@ -124,6 +124,8 @@ fun FileEntryListRow(
     onHideToggleClick: () -> Unit,
     onZipClick: () -> Unit,
     onExtractZipClick: () -> Unit,
+    onExtractHereClick: () -> Unit = {},
+    onExtractToFolderClick: () -> Unit = {},
     onDetailsClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onToggleSelect: (() -> Unit)? = null,
@@ -275,6 +277,8 @@ fun FileEntryListRow(
                             onHideToggleClick = onHideToggleClick,
                             onZipClick = onZipClick,
                             onExtractZipClick = onExtractZipClick,
+                            onExtractHereClick = onExtractHereClick,
+                            onExtractToFolderClick = onExtractToFolderClick,
                             onDetailsClick = onDetailsClick,
                             onDeleteClick = onDeleteClick
                         )
@@ -518,6 +522,8 @@ private fun FileContextDropdown(
     onHideToggleClick: () -> Unit,
     onZipClick: () -> Unit,
     onExtractZipClick: () -> Unit,
+    onExtractHereClick: () -> Unit = {},
+    onExtractToFolderClick: () -> Unit = {},
     onDetailsClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -580,7 +586,15 @@ private fun FileContextDropdown(
         }
         if (!entry.isFolder && ArchiveService.isArchiveFilename(entry.name)) {
             DropdownMenuItem(
-                text = { Text("Abrir / Extraer comprimido") },
+                text = { Text("Extraer aquí") },
+                onClick = { onDismiss(); onExtractHereClick() }
+            )
+            DropdownMenuItem(
+                text = { Text("Extraer en una carpeta") },
+                onClick = { onDismiss(); onExtractToFolderClick() }
+            )
+            DropdownMenuItem(
+                text = { Text("Ver contenido del comprimido") },
                 onClick = { onDismiss(); onExtractZipClick() }
             )
         } else {

@@ -1661,6 +1661,13 @@ class FileService(
         }
     }
 
+    data class ExtractArchiveResult(
+        val extractedCount: Int,
+        val destinationPath: String,
+        val destinationFolderId: String?,
+        val isRealStorage: Boolean
+    )
+
     suspend fun extractArchiveEntry(
         entryId: String,
         mode: ArchiveExtractMode = ArchiveExtractMode.SUBFOLDER,
@@ -1669,70 +1676,201 @@ class FileService(
         selectedPaths: Set<String>? = null,
         password: String? = null,
         onProgress: (Float) -> Unit = {}
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<ExtractArchiveResult> = withContext(Dispatchers.IO) {
         runCatching {
             val archiveItem = fileDao.getById(entryId) ?: error("Archivo comprimido no encontrado")
             val diskPath = archiveItem.diskPath ?: error("Archivo sin contenido en disco")
             val archiveFile = File(diskPath)
-            if (!archiveFile.exists()) error("El archivo físico no existe")
-
-            val extractedMap = ArchiveService.extractArchiveToMap(
-                file = archiveFile,
-                archiveName = archiveItem.name,
-                selectedPaths = selectedPaths,
-                password = password,
-                onProgress = onProgress
-            ).getOrThrow()
+            if (!archiveFile.exists()) error("El archivo físico no existe: ${archiveItem.name}")
 
             val destInVault = if (mode == ArchiveExtractMode.CUSTOM_DESTINATION) customTargetInVault else archiveItem.inVault
-            val baseParentId = when (mode) {
-                ArchiveExtractMode.SAME_FOLDER -> archiveItem.parentId
-                ArchiveExtractMode.CUSTOM_DESTINATION -> customTargetParentId
-                ArchiveExtractMode.SUBFOLDER -> {
-                    val baseName = archiveItem.name
-                        .replace(Regex("\\.(tar\\.gz|tgz|zip|rar|7z|tar|gz|bz2|xz|iso|jar)$", RegexOption.IGNORE_CASE), "")
-                        .ifBlank { "Extraido" }
-                    createFolder(baseName, archiveItem.parentId, destInVault).id
-                }
+            val parentEntry = when (mode) {
+                ArchiveExtractMode.SAME_FOLDER -> archiveItem.parentId?.let { fileDao.getById(it) }
+                ArchiveExtractMode.CUSTOM_DESTINATION -> customTargetParentId?.let { fileDao.getById(it) }
+                ArchiveExtractMode.SUBFOLDER -> archiveItem.parentId?.let { fileDao.getById(it) }
             }
 
-            val createdFolders = mutableMapOf("" to baseParentId)
-            suspend fun ensureFolderChain(relDir: String): String? {
-                val clean = relDir.trim('/')
-                if (clean.isEmpty()) return baseParentId
-                if (createdFolders.containsKey(clean)) return createdFolders[clean]
-                var accPath = ""
-                var parent = baseParentId
-                for (part in clean.split("/")) {
-                    if (part.isBlank() || part == "." || part == "..") continue
-                    accPath = if (accPath.isEmpty()) part else "$accPath/$part"
-                    val existing = createdFolders[accPath]
-                    if (existing != null) {
-                        parent = existing
-                    } else {
-                        val created = createFolder(part, parent, destInVault)
-                        createdFolders[accPath] = created.id
-                        parent = created.id
+            // Detect whether destination lives in real device storage (/storage/emulated/0/...)
+            val archiveParentRealDir = archiveFile.parentFile?.takeIf { dir ->
+                !destInVault &&
+                    !archiveItem.inVault &&
+                    !archiveItem.isDecoy &&
+                    !dir.canonicalPath.startsWith(storageRoot.canonicalPath) &&
+                    dir.exists()
+            }
+            val isRealTarget = !destInVault && !archiveItem.isDecoy && (
+                (parentEntry != null && parentEntry.id.startsWith("real_") && parentEntry.diskPath != null) ||
+                    (mode != ArchiveExtractMode.CUSTOM_DESTINATION && (archiveItem.id.startsWith("real_") || archiveParentRealDir != null)) ||
+                    (mode == ArchiveExtractMode.CUSTOM_DESTINATION && customTargetParentId == null && StoragePermissionHelper.hasAllFilesAccess(context))
+                )
+
+            if (isRealTarget) {
+                val baseRealDir: File = when {
+                    mode == ArchiveExtractMode.CUSTOM_DESTINATION && parentEntry?.diskPath != null -> File(parentEntry.diskPath)
+                    mode == ArchiveExtractMode.CUSTOM_DESTINATION -> StoragePermissionHelper.getPrimaryExternalStorageDir()
+                    parentEntry?.diskPath != null -> File(parentEntry.diskPath)
+                    archiveParentRealDir != null -> archiveParentRealDir
+                    else -> StoragePermissionHelper.getPrimaryExternalStorageDir()
+                }
+                val baseParentId = when (mode) {
+                    ArchiveExtractMode.CUSTOM_DESTINATION -> customTargetParentId
+                    else -> archiveItem.parentId
+                }
+
+                val targetDir: File
+                val targetFolderEntity: FileEntryEntity?
+                if (mode == ArchiveExtractMode.SUBFOLDER) {
+                    val folderName = ArchiveService.stripArchiveExtension(archiveItem.name)
+                    targetDir = File(baseRealDir, folderName)
+                    if (!targetDir.exists() && !targetDir.mkdirs()) {
+                        error("No se pudo crear la carpeta: ${targetDir.absolutePath}")
+                    }
+                    val folderEntry = fileToEntity(targetDir, parentId = baseParentId, existing = fileDao.getById(realEntryId(targetDir)))
+                    fileDao.upsert(folderEntry)
+                    targetFolderEntity = folderEntry
+                } else {
+                    targetDir = baseRealDir
+                    if (!targetDir.exists() && !targetDir.mkdirs()) {
+                        error("No se pudo acceder a la carpeta de destino: ${targetDir.absolutePath}")
+                    }
+                    targetFolderEntity = baseParentId?.let { fileDao.getById(it) }
+                }
+
+                val summary = ArchiveService.extractArchiveToDirectory(
+                    file = archiveFile,
+                    destDir = targetDir,
+                    archiveName = archiveItem.name,
+                    selectedPaths = selectedPaths,
+                    password = password,
+                    onProgress = onProgress
+                ).getOrThrow()
+
+                // Sync real destination directory into Room so extracted items appear immediately
+                if (targetFolderEntity != null && targetFolderEntity.id.startsWith("real_")) {
+                    syncRealDirectory(targetFolderEntity)
+                } else if (baseParentId == null) {
+                    syncRealDeviceStorage(targetDir)
+                }
+
+                // Also ensure parent directory reflects the new subfolder if SUBFOLDER mode
+                if (mode == ArchiveExtractMode.SUBFOLDER && parentEntry != null && parentEntry.id.startsWith("real_")) {
+                    syncRealDirectory(parentEntry)
+                }
+
+                return@runCatching ExtractArchiveResult(
+                    extractedCount = summary.extractedFiles,
+                    destinationPath = targetDir.absolutePath,
+                    destinationFolderId = targetFolderEntity?.id ?: baseParentId,
+                    isRealStorage = true
+                )
+            }
+
+            // App-managed internal storage / Vault path: stream to temp folder, then move into storageRoot without RAM buffering
+            val tempExtractDir = File(context.cacheDir, "extract_${UUID.randomUUID()}").apply { mkdirs() }
+            try {
+                val summary = ArchiveService.extractArchiveToDirectory(
+                    file = archiveFile,
+                    destDir = tempExtractDir,
+                    archiveName = archiveItem.name,
+                    selectedPaths = selectedPaths,
+                    password = password,
+                    onProgress = onProgress
+                ).getOrThrow()
+
+                val baseParentId = when (mode) {
+                    ArchiveExtractMode.SAME_FOLDER -> archiveItem.parentId
+                    ArchiveExtractMode.CUSTOM_DESTINATION -> customTargetParentId
+                    ArchiveExtractMode.SUBFOLDER -> {
+                        val baseName = ArchiveService.stripArchiveExtension(archiveItem.name)
+                        createFolder(baseName, archiveItem.parentId, destInVault).id
                     }
                 }
-                return parent
-            }
 
-            extractedMap.forEach { (relPath, bytes) ->
-                val clean = relPath.replace('\\', '/').trimStart('/')
-                if (!clean.contains("..")) {
-                    val lastSlash = clean.lastIndexOf('/')
-                    val dirPart = if (lastSlash > 0) clean.substring(0, lastSlash) else ""
-                    val fileName = if (lastSlash >= 0) clean.substring(lastSlash + 1) else clean
-                    if (fileName.isNotBlank()) {
+                val folderCache = mutableMapOf("" to baseParentId)
+                suspend fun ensureFolderChain(relDir: String): String? {
+                    val clean = relDir.trim('/')
+                    if (clean.isEmpty()) return baseParentId
+                    if (folderCache.containsKey(clean)) return folderCache[clean]
+                    var acc = ""
+                    var curParent = baseParentId
+                    for (part in clean.split('/')) {
+                        if (part.isBlank() || part == "." || part == "..") continue
+                        acc = if (acc.isEmpty()) part else "$acc/$part"
+                        val cached = folderCache[acc]
+                        if (cached != null) {
+                            curParent = cached
+                        } else {
+                            val created = createFolder(part, curParent, destInVault)
+                            folderCache[acc] = created.id
+                            curParent = created.id
+                        }
+                    }
+                    return curParent
+                }
+
+                val rootCanonical = tempExtractDir.canonicalPath
+                var registeredFiles = 0
+                tempExtractDir.walkTopDown().forEach { diskItem ->
+                    if (diskItem == tempExtractDir) return@forEach
+                    val rel = diskItem.canonicalPath
+                        .removePrefix(rootCanonical)
+                        .trimStart(File.separatorChar)
+                        .replace(File.separatorChar, '/')
+                    if (rel.isBlank()) return@forEach
+                    if (diskItem.isDirectory) {
+                        ensureFolderChain(rel)
+                    } else {
+                        val lastSlash = rel.lastIndexOf('/')
+                        val dirPart = if (lastSlash > 0) rel.substring(0, lastSlash) else ""
+                        val fileName = if (lastSlash >= 0) rel.substring(lastSlash + 1) else rel
                         val targetParent = ensureFolderChain(dirPart)
+                        val newId = UUID.randomUUID().toString()
+                        val destDiskFile = File(storageRoot, "${newId}_${sanitizeFilename(fileName)}")
+                        if (!diskItem.renameTo(destDiskFile)) {
+                            diskItem.inputStream().use { input ->
+                                FileOutputStream(destDiskFile).use { output -> input.copyTo(output, 32 * 1024) }
+                            }
+                        }
                         val mime = guessMimeType(fileName)
                         val cat = detectCategory(fileName, mime, targetParent)
-                        saveNewBytesFile(fileName, targetParent, destInVault, cat, mime, bytes)
+                        val now = System.currentTimeMillis()
+                        val entity = FileEntryEntity(
+                            id = newId,
+                            name = fileName,
+                            isFolder = false,
+                            parentId = targetParent,
+                            inVault = destInVault,
+                            sizeBytes = destDiskFile.length(),
+                            mimeType = mime,
+                            category = cat.name,
+                            diskPath = destDiskFile.absolutePath,
+                            sha256 = CryptoService.computeSha256(destDiskFile),
+                            createdAt = now,
+                            modifiedAt = now
+                        )
+                        fileDao.upsert(entity)
+                        registeredFiles++
                     }
                 }
+
+                val byId = fileDao.getAllNow().associateBy { it.id }
+                val destFolderEntity = baseParentId?.let { byId[it] }
+                val readableDest = if (destFolderEntity != null) {
+                    val parentPath = buildReadablePath(destFolderEntity, byId)
+                    "$parentPath/${destFolderEntity.name}".replace("//", "/")
+                } else {
+                    if (destInVault) "/Bóveda" else "/Inicio"
+                }
+
+                ExtractArchiveResult(
+                    extractedCount = registeredFiles.coerceAtLeast(summary.extractedFiles),
+                    destinationPath = readableDest,
+                    destinationFolderId = baseParentId,
+                    isRealStorage = false
+                )
+            } finally {
+                tempExtractDir.deleteRecursively()
             }
-            extractedMap.size
         }
     }
 
@@ -1750,49 +1888,13 @@ class FileService(
 
     suspend fun extractZip(zipEntryId: String): Result<FileEntryEntity> = withContext(Dispatchers.IO) {
         runCatching {
-            val zipItem = fileDao.getById(zipEntryId) ?: error("Archivo ZIP no encontrado")
-            val diskPath = zipItem.diskPath ?: error("Archivo sin contenido en disco")
-            val zipFile = File(diskPath)
-            if (!zipFile.exists()) error("El archivo ZIP no existe en disco")
-
-            val baseFolderName = zipItem.name.removeSuffix(".zip").ifEmpty { "Extraído" }
-            val rootFolder = createFolder(baseFolderName, zipItem.parentId, zipItem.inVault)
-            val extractedMap = ArchiveService.extractArchiveToMap(zipFile, zipItem.name).getOrThrow()
-
-            val createdFolders = mutableMapOf("" to rootFolder.id)
-            suspend fun ensureFolderChain(relDir: String): String {
-                val clean = relDir.trim('/')
-                if (clean.isEmpty()) return rootFolder.id
-                createdFolders[clean]?.let { return it }
-                var accPath = ""
-                var parent = rootFolder.id
-                for (part in clean.split("/")) {
-                    if (part.isBlank() || part == "." || part == "..") continue
-                    accPath = if (accPath.isEmpty()) part else "$accPath/$part"
-                    val existing = createdFolders[accPath]
-                    if (existing != null) {
-                        parent = existing
-                    } else {
-                        val created = createFolder(part, parent, zipItem.inVault)
-                        createdFolders[accPath] = created.id
-                        parent = created.id
-                    }
-                }
-                return parent
-            }
-
-            extractedMap.forEach { (safeName, bytes) ->
-                val lastSlash = safeName.lastIndexOf('/')
-                val dirPart = if (lastSlash > 0) safeName.substring(0, lastSlash) else ""
-                val fileName = if (lastSlash >= 0) safeName.substring(lastSlash + 1) else safeName
-                if (fileName.isNotBlank()) {
-                    val targetParent = ensureFolderChain(dirPart)
-                    val mime = guessMimeType(fileName)
-                    val cat = detectCategory(fileName, mime, targetParent)
-                    saveNewBytesFile(fileName, targetParent, zipItem.inVault, cat, mime, bytes)
-                }
-            }
-            rootFolder
+            val res = extractArchiveEntry(
+                entryId = zipEntryId,
+                mode = ArchiveExtractMode.SUBFOLDER
+            ).getOrThrow()
+            val folderId = res.destinationFolderId
+                ?: error("No se pudo localizar la carpeta extraída")
+            fileDao.getById(folderId) ?: error("Carpeta extraída no encontrada")
         }
     }
 
