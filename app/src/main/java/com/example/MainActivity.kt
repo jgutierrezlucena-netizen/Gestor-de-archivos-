@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.FileEntryEntity
 import com.example.services.ArchiveService
+import com.example.services.StoragePermissionHelper
 import com.example.ui.components.AllToolsModal
 import com.example.ui.components.ArchiveExplorerModal
 import com.example.ui.components.AuthChallengeDialog
@@ -83,6 +84,7 @@ import com.example.ui.components.FileDetailsDialog
 import com.example.ui.components.FilePreviewModal
 import com.example.ui.components.FolderLockConfigDialog
 import com.example.ui.components.GlobalLockScreen
+import com.example.ui.components.GlobalSearchModal
 import com.example.ui.components.ImagesToPdfDialog
 import com.example.ui.components.MiGestorBlueTopBar
 import com.example.ui.components.MiGestorDrawerSheet
@@ -197,12 +199,40 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     var pendingBackupPassword by remember { mutableStateOf<String?>(null) }
     var activeDialog by remember { mutableStateOf<ActiveDialog?>(null) }
 
-    // Auto-lock observer on minimize (only if user opted-in in Ajustes)
+    // Legacy Android 10- runtime storage permissions launcher
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
+    }
+
+    val requestAllFilesAccess: () -> Unit = {
+        if (StoragePermissionHelper.isAndroid11OrAbove()) {
+            StoragePermissionHelper.openAllFilesAccessSettings(context)
+        } else {
+            legacyStorageLauncher.launch(StoragePermissionHelper.legacyStoragePermissions())
+        }
+    }
+
+    // Check real storage access once initialization finishes
+    LaunchedEffect(uiState.isInitialized) {
+        if (uiState.isInitialized) {
+            viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
+        }
+    }
+
+    // Auto-lock observer on minimize + automatic all-files access re-check on ON_RESUME
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, uiState.isInitialized) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.onAppBackgrounded()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (uiState.isInitialized) {
+                        viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -303,6 +333,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         uiState.favoritesOnlyFilter,
         uiState.selectedStorageSource,
         uiState.searchQuery,
+        uiState.showGlobalSearchModal,
         uiState.sortField,
         uiState.sortAscending
     ) {
@@ -313,7 +344,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
             tagFilter = uiState.selectedTagFilter,
             favoritesOnly = uiState.favoritesOnlyFilter,
             storageSource = uiState.selectedStorageSource,
-            query = uiState.searchQuery,
+            query = if (uiState.showGlobalSearchModal) "" else uiState.searchQuery,
             sortField = uiState.sortField,
             ascending = uiState.sortAscending
         )
@@ -448,6 +479,8 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     allFiles = allFiles,
                                     hideRecentThumbnails = settings.hideRecentThumbnails,
                                     wifiServerRunning = wifiState.isRunning,
+                                    hasAllFilesAccess = uiState.hasAllFilesAccess,
+                                    onRequestAllFilesAccess = requestAllFilesAccess,
                                     onCategoryClick = { viewModel.openCategoryFromHome(it) },
                                     onOpenInternalStorageClick = {
                                         viewModel.selectStorageSource(com.example.data.model.StorageSource.INTERNAL)
@@ -486,9 +519,8 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     selectedStorageSource = uiState.selectedStorageSource,
                                     externalStorages = uiState.externalStorages,
                                     storageUsedPercent = storageUsedPercent,
-                                    searchQuery = uiState.searchQuery,
-                                    focusSearchBar = uiState.focusSearchBar,
-                                    onSearchFocused = { viewModel.consumeSearchFocusFlag() },
+                                    hasAllFilesAccess = uiState.hasAllFilesAccess,
+                                    onRequestAllFilesAccess = requestAllFilesAccess,
                                     sortField = uiState.sortField,
                                     sortAscending = uiState.sortAscending,
                                     viewMode = uiState.viewMode,
@@ -496,7 +528,6 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     clipboard = uiState.clipboard,
                                     onSelectStorageSource = { viewModel.selectStorageSource(it) },
                                     onToggleSimulateStorage = { viewModel.toggleSimulatedStorage(it) },
-                                    onSearchChange = { viewModel.setSearchQuery(it) },
                                     onNavigateFolderId = { viewModel.navigateExplorerToFolderId(it) },
                                     onNavigateUp = { viewModel.navigateExplorerUp() },
                                     onClearCategory = { viewModel.clearCategoryFilter() },
@@ -652,8 +683,10 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     settings = settings,
                                     currentVersion = viewModel.currentVersion,
                                     biometricAvailable = viewModel.isBiometricAvailable,
+                                    hasAllFilesAccess = uiState.hasAllFilesAccess,
                                     updateInfo = uiState.updateInfo,
                                     isCheckingUpdate = uiState.isCheckingUpdate,
+                                    onRequestAllFilesAccess = requestAllFilesAccess,
                                     onToggleDarkTheme = { viewModel.setDarkThemeEnabled(it) },
                                     onSelectAccentPalette = { viewModel.setAccentPalette(it) },
                                     onToggleLockEnabled = { viewModel.setLockEnabled(it) },
@@ -680,6 +713,21 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                 }
             }
         }
+    }
+
+    // Global Search Modal (launched from top bar magnifying glass)
+    if (uiState.showGlobalSearchModal) {
+        GlobalSearchModal(
+            query = uiState.searchQuery,
+            allFiles = allFiles,
+            onQueryChange = { viewModel.setSearchQuery(it) },
+            onOpenFolder = { folder ->
+                viewModel.selectTab(MainTab.EXPLORAR)
+                viewModel.openExplorerFolder(folder)
+            },
+            onOpenFile = openEntrySmart,
+            onDismiss = { viewModel.closeGlobalSearch() }
+        )
     }
 
     // Active Auth Challenge Dialog

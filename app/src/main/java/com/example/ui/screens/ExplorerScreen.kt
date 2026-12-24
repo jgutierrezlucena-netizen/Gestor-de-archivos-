@@ -68,6 +68,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -86,8 +87,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +102,7 @@ import com.example.data.model.StorageSource
 import com.example.data.model.ViewMode
 import com.example.ui.components.FileEntryGridCard
 import com.example.ui.components.FileEntryListRow
+import com.example.ui.components.StoragePermissionBanner
 import com.example.ui.theme.Amber500
 import com.example.ui.theme.Rose500
 import com.example.ui.viewmodel.ClipboardState
@@ -118,9 +118,8 @@ fun ExplorerScreen(
     selectedStorageSource: StorageSource,
     externalStorages: List<ExternalStorageStatus>,
     storageUsedPercent: Int = 15,
-    searchQuery: String,
-    focusSearchBar: Boolean = false,
-    onSearchFocused: () -> Unit = {},
+    hasAllFilesAccess: Boolean = true,
+    onRequestAllFilesAccess: () -> Unit = {},
     sortField: SortField,
     sortAscending: Boolean,
     viewMode: ViewMode,
@@ -128,7 +127,6 @@ fun ExplorerScreen(
     clipboard: ClipboardState?,
     onSelectStorageSource: (StorageSource) -> Unit,
     onToggleSimulateStorage: (StorageSource) -> Unit,
-    onSearchChange: (String) -> Unit,
     onNavigateFolderId: (String?) -> Unit,
     onNavigateUp: () -> Boolean,
     onClearCategory: () -> Unit,
@@ -180,13 +178,6 @@ fun ExplorerScreen(
     }
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
-    val searchFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(focusSearchBar) {
-        if (focusSearchBar) {
-            runCatching { searchFocusRequester.requestFocus() }
-            onSearchFocused()
-        }
-    }
     val byId = remember(allFiles) { allFiles.associateBy { it.id } }
 
     val breadcrumbs = remember(currentFolderId, allFiles) {
@@ -339,56 +330,111 @@ fun ExplorerScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        placeholder = { Text("Buscar en archivos visibles...") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearchChange("") }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(searchFocusRequester)
-                            .testTag("explorer_search_input")
-                    )
+                    if (!hasAllFilesAccess && selectedStorageSource == StorageSource.INTERNAL) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        StoragePermissionBanner(
+                            onRequestAccess = onRequestAllFilesAccess,
+                            testTag = "explorer_storage_permission_button"
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Favorites & Color Tag Filter Row
-                    Row(
+                    // Illuminated Favorites & Color Tag Filter Row
+                    val primaryColor = MaterialTheme.colorScheme.primary
+                    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = primaryContainer.copy(alpha = 0.42f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .border(
+                                width = 1.dp,
+                                color = primaryColor.copy(alpha = 0.28f),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .testTag("explorer_favorites_row")
                     ) {
-                        FilterChip(
-                            selected = favoritesOnly,
-                            onClick = onToggleFavoritesFilter,
-                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = Amber500, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Favoritos") }
-                        )
-                        ColorTag.entries.forEach { tag ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             FilterChip(
-                                selected = selectedTagFilter == tag,
-                                onClick = { onToggleTagFilter(tag) },
+                                selected = favoritesOnly,
+                                onClick = onToggleFavoritesFilter,
+                                shape = RoundedCornerShape(12.dp),
                                 leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(tag.hex))
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = if (favoritesOnly) Amber500 else Amber500,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 },
-                                label = { Text(tag.labelEs) }
+                                label = {
+                                    Text(
+                                        text = "Favoritos",
+                                        fontWeight = if (favoritesOnly) FontWeight.Bold else FontWeight.SemiBold
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedContainerColor = primaryColor.copy(alpha = 0.20f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedLeadingIconColor = Amber500
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = favoritesOnly,
+                                    borderColor = Amber500.copy(alpha = 0.65f),
+                                    selectedBorderColor = primaryColor,
+                                    borderWidth = 1.2.dp,
+                                    selectedBorderWidth = 1.8.dp
+                                ),
+                                modifier = Modifier.testTag("explorer_favorites_chip")
                             )
+                            ColorTag.entries.forEach { tag ->
+                                val tagSelected = selectedTagFilter == tag
+                                FilterChip(
+                                    selected = tagSelected,
+                                    onClick = { onToggleTagFilter(tag) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(tag.hex))
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = tag.labelEs,
+                                            fontWeight = if (tagSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
+                                        selectedContainerColor = primaryColor.copy(alpha = 0.20f),
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = tagSelected,
+                                        borderColor = MaterialTheme.colorScheme.outline,
+                                        selectedBorderColor = primaryColor,
+                                        borderWidth = 1.dp,
+                                        selectedBorderWidth = 1.8.dp
+                                    ),
+                                    modifier = Modifier.testTag("explorer_tag_chip_${tag.name}")
+                                )
+                            }
                         }
                     }
 
@@ -585,7 +631,12 @@ fun ExplorerScreen(
                         Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(64.dp))
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = if (searchQuery.isNotBlank()) "Sin resultados para \"$searchQuery\"" else "No hay elementos aquí",
+                            text = when {
+                                favoritesOnly -> "Aún no tienes elementos en Favoritos"
+                                selectedTagFilter != null -> "No hay elementos con la etiqueta «${selectedTagFilter.labelEs}»"
+                                activeCategory != null -> "No hay archivos en «${activeCategory.labelEs}»"
+                                else -> "No hay elementos aquí"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

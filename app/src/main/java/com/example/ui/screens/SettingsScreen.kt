@@ -21,10 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NoPhotography
@@ -73,8 +75,10 @@ fun SettingsScreen(
     settings: SecuritySettings,
     currentVersion: String,
     biometricAvailable: Boolean,
+    hasAllFilesAccess: Boolean = false,
     updateInfo: UpdateReleaseInfo?,
     isCheckingUpdate: Boolean,
+    onRequestAllFilesAccess: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectAccentPalette: (AccentPalette) -> Unit,
     onToggleLockEnabled: (Boolean) -> Unit,
@@ -204,6 +208,74 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Storage Permissions Section
+        item {
+            SettingsCard(title = "Permisos", icon = Icons.Default.FolderOpen) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Acceso a todos los archivos",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (hasAllFilesAccess) {
+                                "Concedido: mostrando carpetas y archivos reales del almacenamiento interno"
+                            } else {
+                                "Requerido para explorar todas las carpetas reales del dispositivo (/storage/emulated/0)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (hasAllFilesAccess) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Emerald500.copy(alpha = 0.16f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Emerald500,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Activo",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Emerald500
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = onRequestAllFilesAccess,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_all_files_permission_button")
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (hasAllFilesAccess) "Administrar acceso en Ajustes" else "Conceder acceso a todos los archivos"
+                    )
                 }
             }
         }

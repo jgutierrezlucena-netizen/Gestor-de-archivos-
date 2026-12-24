@@ -120,7 +120,7 @@ class MiGestorUnitTest {
         assertTrue(File(zipEntity.diskPath!!).exists())
 
         val extractRes = fileService.extractZip(zipEntity.id)
-        assertTrue(extractRes.isSuccess)
+        assertTrue("extractZip failed: ${extractRes.exceptionOrNull()}", extractRes.isSuccess)
 
         val tempFile = File(context.cacheDir, "wipe_target.bin")
         tempFile.writeBytes(ByteArray(2048) { 0x5A })
@@ -201,33 +201,79 @@ class MiGestorUnitTest {
     @Test
     fun `bulk rename favorite and hide entries work`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val db = AppDatabase.getInstance(context)
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
         val fileService = FileService(context, db.fileItemDao())
 
-        val f1 = fileService.createOrUpdateTextFile(null, "alpha.txt", "Uno", null, false)
-        val f2 = fileService.createOrUpdateTextFile(null, "beta.txt", "Dos", null, false)
+        try {
+            val f1 = fileService.createOrUpdateTextFile(null, "alpha.txt", "Uno", null, false)
+            val f2 = fileService.createOrUpdateTextFile(null, "beta.txt", "Dos", null, false)
 
-        val renamedCount = fileService.bulkRename(
-            ids = listOf(f1.id, f2.id),
-            baseName = "Nota",
-            prefix = "Pre_",
-            suffix = "_Suf"
-        )
-        assertEquals(2, renamedCount)
-        assertEquals("Pre_Nota_01_Suf.txt", db.fileItemDao().getById(f1.id)?.name)
-        assertEquals("Pre_Nota_02_Suf.txt", db.fileItemDao().getById(f2.id)?.name)
+            val renamedCount = fileService.bulkRename(
+                ids = listOf(f1.id, f2.id),
+                baseName = "Nota",
+                prefix = "Pre_",
+                suffix = "_Suf"
+            )
+            assertEquals(2, renamedCount)
+            assertEquals("Pre_Nota_01_Suf.txt", db.fileItemDao().getById(f1.id)?.name)
+            assertEquals("Pre_Nota_02_Suf.txt", db.fileItemDao().getById(f2.id)?.name)
 
-        fileService.setEntriesFavorite(listOf(f1.id, f2.id), true)
-        assertTrue(db.fileItemDao().getById(f1.id)!!.isFavorite)
-        assertTrue(db.fileItemDao().getById(f2.id)!!.isFavorite)
+            fileService.setEntriesFavorite(listOf(f1.id, f2.id), true)
+            assertTrue(db.fileItemDao().getById(f1.id)!!.isFavorite)
+            assertTrue(db.fileItemDao().getById(f2.id)!!.isFavorite)
 
-        fileService.setEntriesHidden(listOf(f1.id, f2.id), true)
-        assertTrue(db.fileItemDao().getById(f1.id)!!.isHidden)
-        assertTrue(db.fileItemDao().getById(f2.id)!!.isHidden)
+            fileService.setEntriesHidden(listOf(f1.id, f2.id), true)
+            assertTrue(db.fileItemDao().getById(f1.id)!!.isHidden)
+            assertTrue(db.fileItemDao().getById(f2.id)!!.isHidden)
 
-        fileService.setEntriesHidden(listOf(f1.id, f2.id), false)
-        assertFalse(db.fileItemDao().getById(f1.id)!!.isHidden)
-        assertFalse(db.fileItemDao().getById(f2.id)!!.isHidden)
+            fileService.setEntriesHidden(listOf(f1.id, f2.id), false)
+            assertFalse(db.fileItemDao().getById(f1.id)!!.isHidden)
+            assertFalse(db.fileItemDao().getById(f2.id)!!.isHidden)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `sync real device storage loads real folders and preserves favorites and vault`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+
+        val fakeRoot = File(context.cacheDir, "fake_internal_storage_${System.currentTimeMillis()}").apply {
+            mkdirs()
+        }
+        try {
+            fileService.ensureSeeded()
+            val vaultItem = fileService.createOrUpdateTextFile(null, "secreto_boveda.txt", "Vault", null, inVault = true)
+
+            val dcimDir = File(fakeRoot, "DCIM").apply { mkdirs() }
+            File(dcimDir, "foto_real.jpg").writeBytes(ByteArray(32) { 1 })
+            File(fakeRoot, "documento_real.txt").writeText("Hola almacenamiento real")
+            File(fakeRoot, ".oculto_sistema").writeText("skip")
+
+            val syncedCount = fileService.syncRealDeviceStorage(fakeRoot)
+            assertEquals(3, syncedCount) // DCIM + foto_real.jpg + documento_real.txt
+
+            val allAfter = db.fileItemDao().getAllNow()
+            assertTrue(allAfter.any { it.id == vaultItem.id && it.inVault })
+            val realDoc = allAfter.firstOrNull { it.name == "documento_real.txt" }
+            assertTrue(realDoc != null && realDoc.id.startsWith("real_"))
+            assertFalse(allAfter.any { it.name == ".oculto_sistema" })
+            assertFalse(allAfter.any { !it.inVault && !it.inTrash && it.name == "Carpeta_Temporal_Vacia" })
+
+            // Mark real doc as favorite and re-sync: favorite flag must persist
+            fileService.toggleFavorite(realDoc!!.id)
+            fileService.syncRealDeviceStorage(fakeRoot)
+            assertTrue(db.fileItemDao().getById(realDoc.id)!!.isFavorite)
+        } finally {
+            fakeRoot.deleteRecursively()
+            db.close()
+        }
     }
 
     @Test

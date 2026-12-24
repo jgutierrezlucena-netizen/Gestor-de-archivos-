@@ -667,6 +667,31 @@ class FileService(
     ): FileEntryEntity = withContext(Dispatchers.IO) {
         val cleanName = name.trim().ifEmpty { "Nueva carpeta" }
         val now = System.currentTimeMillis()
+        val parent = parentId?.let { fileDao.getById(it) }
+        val isRealTarget = !inVault && !isDecoy && storageSource == StorageSource.INTERNAL &&
+            ((parent != null && parent.id.startsWith("real_") && parent.diskPath != null) ||
+                (parent == null && StoragePermissionHelper.hasAllFilesAccess(context)))
+        if (isRealTarget) {
+            val baseDir = parent?.diskPath?.let { File(it) } ?: StoragePermissionHelper.getPrimaryExternalStorageDir()
+            val realDir = File(baseDir, cleanName)
+            if (realDir.mkdirs() || realDir.exists()) {
+                val entry = FileEntryEntity(
+                    id = realEntryId(realDir),
+                    name = realDir.name,
+                    isFolder = true,
+                    parentId = parentId,
+                    inVault = false,
+                    diskPath = realDir.absolutePath,
+                    originalPath = realDir.absolutePath,
+                    createdAt = now,
+                    modifiedAt = realDir.lastModified().takeIf { it > 0L } ?: now,
+                    isDecoy = false,
+                    storageSource = storageSource.name
+                )
+                fileDao.upsert(entry)
+                return@withContext entry
+            }
+        }
         val folder = FileEntryEntity(
             id = UUID.randomUUID().toString(),
             name = cleanName,
@@ -739,9 +764,18 @@ class FileService(
         val entry = fileDao.getById(id) ?: return@withContext
         val clean = newName.trim().ifEmpty { return@withContext }
         val updatedMime = if (entry.isFolder) entry.mimeType else guessMimeType(clean)
+        var newDiskPath = entry.diskPath
+        if (entry.id.startsWith("real_") && entry.diskPath != null) {
+            val currentFile = File(entry.diskPath)
+            val targetFile = currentFile.parentFile?.let { File(it, clean) }
+            if (currentFile.exists() && targetFile != null && !targetFile.exists() && currentFile.renameTo(targetFile)) {
+                newDiskPath = targetFile.absolutePath
+            }
+        }
         fileDao.update(
             entry.copy(
                 name = clean,
+                diskPath = newDiskPath,
                 mimeType = updatedMime,
                 modifiedAt = System.currentTimeMillis()
             )
@@ -1852,6 +1886,185 @@ class FileService(
             else -> FileCategory.DOWNLOADS
         }
     }
+
+    // --- Real Internal Storage Sync (/storage/emulated/0) ---
+
+    suspend fun syncRealDeviceStorage(
+        rootDir: File = StoragePermissionHelper.getPrimaryExternalStorageDir()
+    ): Int = withContext(Dispatchers.IO) {
+        if (!rootDir.exists() || !rootDir.canRead()) return@withContext 0
+        val rootChildren = rootDir.listFiles() ?: return@withContext 0
+        if (rootChildren.isEmpty()) return@withContext 0
+
+        val allExisting = fileDao.getAllNow()
+        val existingById = allExisting.associateBy { it.id }
+
+        // Remove seeded/demo internal entries once real device storage is readable
+        val demoIdsToRemove = allExisting.filter { entry ->
+            !entry.inVault &&
+                !entry.inTrash &&
+                !entry.isDecoy &&
+                entry.storageSource == StorageSource.INTERNAL.name &&
+                !entry.id.startsWith("real_") &&
+                (entry.diskPath == null || entry.diskPath.startsWith(storageRoot.absolutePath))
+        }.map { it.id }
+        if (demoIdsToRemove.isNotEmpty()) {
+            demoIdsToRemove.chunked(400).forEach { chunk ->
+                fileDao.deleteByIds(chunk)
+            }
+        }
+
+        val quickIndexFolders = setOf(
+            "dcim", "download", "downloads", "documents", "pictures",
+            "music", "movies", "podcasts", "ringtones", "recordings", "notifications", "alarms"
+        )
+        val toUpsert = mutableListOf<FileEntryEntity>()
+        val seenIds = mutableSetOf<String>()
+
+        val visibleRootChildren = rootChildren
+            .filter { !it.name.startsWith(".") }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+
+        for (file in visibleRootChildren) {
+            val entity = fileToEntity(file, parentId = null, existing = existingById[realEntryId(file)])
+            toUpsert.add(entity)
+            seenIds.add(entity.id)
+
+            if (file.isDirectory && file.canRead() && file.name.lowercase() in quickIndexFolders) {
+                val subFiles = file.listFiles()
+                    ?.filter { !it.name.startsWith(".") }
+                    ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+                    ?.take(150)
+                    .orEmpty()
+                for (sub in subFiles) {
+                    val subEntity = fileToEntity(sub, parentId = entity.id, existing = existingById[realEntryId(sub)])
+                    toUpsert.add(subEntity)
+                    seenIds.add(subEntity.id)
+                }
+            }
+        }
+
+        if (toUpsert.isNotEmpty()) {
+            toUpsert.chunked(400).forEach { chunk ->
+                fileDao.upsertAll(chunk)
+            }
+        }
+
+        // Prune deleted root-level real entries
+        val staleRootIds = allExisting.filter { entry ->
+            entry.id.startsWith("real_") &&
+                entry.parentId == null &&
+                !entry.inTrash &&
+                !entry.inVault &&
+                entry.id !in seenIds &&
+                entry.diskPath != null &&
+                !File(entry.diskPath).exists()
+        }.map { it.id }
+        if (staleRootIds.isNotEmpty()) {
+            fileDao.deleteByIds(staleRootIds)
+        }
+
+        toUpsert.size
+    }
+
+    suspend fun syncRealDirectory(folder: FileEntryEntity): Int = withContext(Dispatchers.IO) {
+        if (!folder.isFolder || !folder.id.startsWith("real_")) return@withContext 0
+        val dirPath = folder.diskPath ?: return@withContext 0
+        val dir = File(dirPath)
+        if (!dir.exists() || !dir.isDirectory || !dir.canRead()) return@withContext 0
+        val children = dir.listFiles() ?: return@withContext 0
+
+        val existingById = fileDao.getAllNow().associateBy { it.id }
+        val toUpsert = mutableListOf<FileEntryEntity>()
+        val seenIds = mutableSetOf<String>()
+
+        children
+            .filter { !it.name.startsWith(".") }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+            .take(400)
+            .forEach { file ->
+                val id = realEntryId(file)
+                val entity = fileToEntity(file, parentId = folder.id, existing = existingById[id])
+                toUpsert.add(entity)
+                seenIds.add(entity.id)
+            }
+
+        if (toUpsert.isNotEmpty()) {
+            toUpsert.chunked(400).forEach { chunk ->
+                fileDao.upsertAll(chunk)
+            }
+        }
+
+        val staleChildIds = existingById.values.filter { entry ->
+            entry.id.startsWith("real_") &&
+                entry.parentId == folder.id &&
+                !entry.inTrash &&
+                !entry.inVault &&
+                entry.id !in seenIds &&
+                entry.diskPath != null &&
+                !File(entry.diskPath).exists()
+        }.map { it.id }
+        if (staleChildIds.isNotEmpty()) {
+            fileDao.deleteByIds(staleChildIds)
+        }
+
+        toUpsert.size
+    }
+
+    private fun fileToEntity(
+        file: File,
+        parentId: String?,
+        existing: FileEntryEntity?
+    ): FileEntryEntity {
+        val id = realEntryId(file)
+        val isDir = file.isDirectory
+        val name = file.name.ifBlank { file.absolutePath }
+        val mime = if (isDir) "inode/directory" else guessMimeType(name)
+        val category = if (isDir) {
+            when (name.lowercase()) {
+                "dcim", "pictures", "screenshots" -> FileCategory.IMAGES
+                "movies", "video", "videos" -> FileCategory.VIDEOS
+                "music", "audio", "recordings", "podcasts", "ringtones" -> FileCategory.AUDIO
+                "download", "downloads" -> FileCategory.DOWNLOADS
+                "documents" -> FileCategory.DOCUMENTS
+                else -> FileCategory.OTHER
+            }
+        } else {
+            detectCategory(name, mime, parentId)
+        }
+        val modified = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+        val size = if (isDir) 0L else file.length().coerceAtLeast(0L)
+        return FileEntryEntity(
+            id = id,
+            name = name,
+            isFolder = isDir,
+            parentId = existing?.parentId ?: parentId,
+            inVault = existing?.inVault ?: false,
+            inTrash = existing?.inTrash ?: false,
+            originalParentId = existing?.originalParentId,
+            originalPath = file.absolutePath,
+            originalInVault = existing?.originalInVault ?: false,
+            deletedAt = existing?.deletedAt,
+            sizeBytes = size,
+            mimeType = mime,
+            category = category.name,
+            diskPath = file.absolutePath,
+            sha256 = existing?.sha256 ?: "",
+            createdAt = existing?.createdAt ?: modified,
+            modifiedAt = modified,
+            isLocked = existing?.isLocked ?: false,
+            isHidden = existing?.isHidden ?: false,
+            useCustomLock = existing?.useCustomLock ?: false,
+            isFavorite = existing?.isFavorite ?: false,
+            colorTag = existing?.colorTag,
+            isDecoy = false,
+            storageSource = StorageSource.INTERNAL.name,
+            isEncryptedPackage = existing?.isEncryptedPackage ?: name.endsWith(".mgenc", true)
+        )
+    }
+
+    private fun realEntryId(file: File): String =
+        "real_" + CryptoService.computeSha256(file.absolutePath.toByteArray(Charsets.UTF_8)).take(24)
 
     private fun sanitizeFilename(name: String): String =
         name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)

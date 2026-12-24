@@ -92,6 +92,9 @@ data class MiGestorUiState(
     val simulatedUsbConnected: Boolean = false,
     val searchQuery: String = "",
     val focusSearchBar: Boolean = false,
+    val showGlobalSearchModal: Boolean = false,
+    val hasAllFilesAccess: Boolean = false,
+    val isUsingRealStorage: Boolean = false,
     val sortField: SortField = SortField.NAME,
     val sortAscending: Boolean = true,
     val viewMode: ViewMode = ViewMode.LIST,
@@ -319,13 +322,48 @@ class MiGestorViewModel(
     fun openGlobalSearch() {
         _uiState.update {
             it.copy(
-                currentTab = MainTab.EXPLORAR,
-                openTabs = (it.openTabs + MainTab.EXPLORAR).distinct(),
-                activeCategoryFilter = null,
-                selectedTagFilter = null,
-                favoritesOnlyFilter = false,
-                focusSearchBar = true
+                showGlobalSearchModal = true,
+                searchQuery = ""
             )
+        }
+    }
+
+    fun closeGlobalSearch() {
+        _uiState.update {
+            it.copy(
+                showGlobalSearchModal = false,
+                searchQuery = ""
+            )
+        }
+    }
+
+    fun updateAllFilesAccess(granted: Boolean) {
+        val wasGranted = _uiState.value.hasAllFilesAccess
+        _uiState.update { it.copy(hasAllFilesAccess = granted) }
+        if (granted && (!wasGranted || !_uiState.value.isUsingRealStorage)) {
+            syncRealInternalStorage()
+        }
+    }
+
+    fun syncRealInternalStorage() {
+        viewModelScope.launch {
+            val count = fileService.syncRealDeviceStorage()
+            if (count > 0) {
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isUsingRealStorage = true,
+                        explorerFolderId = if (it.explorerFolderId?.startsWith("real_") == true) it.explorerFolderId else null,
+                        statusMessage = "Almacenamiento interno real cargado ($count elementos)"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        statusMessage = "Permiso concedido. No se encontraron archivos visibles en la raíz."
+                    )
+                }
+            }
         }
     }
 
@@ -336,7 +374,13 @@ class MiGestorViewModel(
     }
 
     fun openDownloadsFolder() {
-        val dl = allFiles.value.firstOrNull { it.isFolder && !it.inTrash && it.name.equals("Descargas", true) }
+        val dl = allFiles.value.firstOrNull {
+            it.isFolder && !it.inTrash &&
+                (it.name.equals("Descargas", true) || it.name.equals("Download", true) || it.name.equals("Downloads", true))
+        }
+        if (dl != null && dl.id.startsWith("real_")) {
+            viewModelScope.launch { fileService.syncRealDirectory(dl) }
+        }
         _uiState.update {
             it.copy(
                 currentTab = MainTab.EXPLORAR,
@@ -648,6 +692,9 @@ class MiGestorViewModel(
                         allowBiometric = custom == null && securitySettings.value.biometricEnabled
                     )
                 ) {
+                    if (folder.id.startsWith("real_")) {
+                        viewModelScope.launch { fileService.syncRealDirectory(folder) }
+                    }
                     _uiState.update {
                         it.copy(
                             explorerFolderId = folder.id,
@@ -659,6 +706,9 @@ class MiGestorViewModel(
                 }
             }
         } else {
+            if (folder.id.startsWith("real_")) {
+                viewModelScope.launch { fileService.syncRealDirectory(folder) }
+            }
             _uiState.update {
                 it.copy(
                     explorerFolderId = folder.id,

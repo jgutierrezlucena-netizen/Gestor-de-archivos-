@@ -66,6 +66,7 @@ import coil.compose.AsyncImage
 import com.example.data.model.FileCategory
 import com.example.data.model.FileEntryEntity
 import com.example.services.StorageStats
+import com.example.ui.components.StoragePermissionBanner
 import com.example.ui.components.fileIconAndColor
 import com.example.ui.theme.CategoryYellow
 import com.example.ui.theme.Emerald500
@@ -103,6 +104,8 @@ fun HomeScreen(
     allFiles: List<FileEntryEntity>,
     hideRecentThumbnails: Boolean,
     wifiServerRunning: Boolean,
+    hasAllFilesAccess: Boolean = true,
+    onRequestAllFilesAccess: () -> Unit = {},
     onCategoryClick: (FileCategory) -> Unit,
     onOpenInternalStorageClick: () -> Unit,
     onOpenCleanupClick: () -> Unit,
@@ -217,6 +220,15 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (!hasAllFilesAccess) {
+            item {
+                StoragePermissionBanner(
+                    onRequestAccess = onRequestAllFilesAccess,
+                    testTag = "home_storage_permission_button"
+                )
             }
         }
 
