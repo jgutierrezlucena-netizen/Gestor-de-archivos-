@@ -1005,16 +1005,43 @@ class FileService(
         val all = fileDao.getAllNow()
         val byId = all.associateBy { it.id }
         val now = System.currentTimeMillis()
+        val trashDir = File(context.filesDir, "migestor_trash").apply { mkdirs() }
 
         ids.forEach { id ->
             val entry = byId[id] ?: return@forEach
+            val diskPath = entry.diskPath
+            var newDiskPath = diskPath
+            if (!diskPath.isNullOrBlank()) {
+                val srcFile = File(diskPath)
+                if (srcFile.exists()) {
+                    val trashFile = File(trashDir, "${entry.id}_${sanitizeFilename(entry.name)}")
+                    val moved = srcFile.renameTo(trashFile) || try {
+                        if (srcFile.isDirectory) {
+                            srcFile.copyRecursively(trashFile, overwrite = true)
+                            srcFile.deleteRecursively()
+                        } else {
+                            srcFile.copyTo(trashFile, overwrite = true)
+                            srcFile.delete()
+                        }
+                        true
+                    } catch (e: Exception) {
+                        false
+                    }
+                    if (!moved && srcFile.exists()) {
+                        error("No se pudo mover físicamente ${srcFile.absolutePath} a la papelera")
+                    }
+                    newDiskPath = trashFile.absolutePath
+                    android.media.MediaScannerConnection.scanFile(context, arrayOf(srcFile.absolutePath), null, null)
+                }
+            }
             val pathLabel = buildReadablePath(entry, byId)
             val totalSize = if (entry.isFolder) computeFolderSizeRecursive(entry.id, all) else entry.sizeBytes
             fileDao.update(
                 entry.copy(
                     inTrash = true,
+                    diskPath = newDiskPath,
                     originalParentId = entry.parentId,
-                    originalPath = pathLabel,
+                    originalPath = diskPath ?: pathLabel,
                     originalInVault = entry.inVault,
                     deletedAt = now,
                     sizeBytes = totalSize
@@ -1028,6 +1055,39 @@ class FileService(
         val byId = all.associateBy { it.id }
         ids.forEach { id ->
             val entry = byId[id] ?: return@forEach
+            val trashPath = entry.diskPath
+            var restoredDiskPath = trashPath
+            if (!trashPath.isNullOrBlank()) {
+                val trashFile = File(trashPath)
+                if (trashFile.exists()) {
+                    val targetPath = try {
+                        File(entry.originalPath).let { f ->
+                            if (!f.isAbsolute || f.absolutePath.contains("/Inicio") || f.absolutePath.contains("/Bóveda")) {
+                                File(storageRoot, "${entry.id}_${sanitizeFilename(entry.name)}")
+                            } else f
+                        }
+                    } catch (_: Exception) {
+                        File(storageRoot, "${entry.id}_${sanitizeFilename(entry.name)}")
+                    }
+                    targetPath.parentFile?.mkdirs()
+                    val restored = trashFile.renameTo(targetPath) || try {
+                        if (trashFile.isDirectory) {
+                            trashFile.copyRecursively(targetPath, overwrite = true)
+                            trashFile.deleteRecursively()
+                        } else {
+                            trashFile.copyTo(targetPath, overwrite = true)
+                            trashFile.delete()
+                        }
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (restored) {
+                        restoredDiskPath = targetPath.absolutePath
+                        android.media.MediaScannerConnection.scanFile(context, arrayOf(targetPath.absolutePath), null, null)
+                    }
+                }
+            }
             val originalParent = entry.originalParentId
             val parentExistsAndActive = originalParent != null &&
                 byId[originalParent] != null &&
@@ -1035,6 +1095,7 @@ class FileService(
             fileDao.update(
                 entry.copy(
                     inTrash = false,
+                    diskPath = restoredDiskPath,
                     parentId = if (parentExistsAndActive) originalParent else null,
                     inVault = entry.originalInVault,
                     deletedAt = null,
@@ -1069,9 +1130,9 @@ class FileService(
                     raf.fd.sync()
                 }
             }
-            file.delete()
+            if (file.isDirectory) file.deleteRecursively() else file.delete()
         } catch (_: Exception) {
-            file.delete()
+            if (file.isDirectory) file.deleteRecursively() else file.delete()
         }
     }
 
@@ -1089,7 +1150,17 @@ class FileService(
 
         all.filter { it.id in toDeleteIds }.forEach { entry ->
             entry.diskPath?.let { path ->
-                secureWipeAndDelete(File(path))
+                val file = File(path)
+                if (file.exists()) {
+                    secureWipeAndDelete(file)
+                    if (file.exists()) {
+                        if (file.isDirectory) file.deleteRecursively() else file.delete()
+                    }
+                    if (file.exists()) {
+                        error("No se pudo borrar físicamente el archivo de disco: ${file.absolutePath}")
+                    }
+                    android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                }
             }
         }
         if (toDeleteIds.isNotEmpty()) {
