@@ -166,7 +166,7 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.12", updater.currentVersion)
+        assertEquals("v1.0.13", updater.currentVersion)
         assertTrue(updater.isNewerVersion("1.0.10", "v1.0.11"))
         assertTrue(updater.isNewerVersion("v1.0.10", "v2.0.0"))
         assertFalse(updater.isNewerVersion("v1.0.10", "1.0.10"))
@@ -401,6 +401,80 @@ class MiGestorUnitTest {
         zipOutDir.deleteRecursively()
         tgzOutDir.deleteRecursively()
         slipOutDir.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun `partial extraction cleanup removes half extracted files on zip slip`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = context.cacheDir
+        val mixedSlipZip = File(cache, "mixed_slip_${System.currentTimeMillis()}.zip")
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(mixedSlipZip)).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("ok_dir/first.txt"))
+            zos.write("Archivo previo valido".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("../escape.txt"))
+            zos.write("malo".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val outDir = File(cache, "out_mixed_slip_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val res = com.example.services.ArchiveService.extractArchiveToDirectory(mixedSlipZip, outDir)
+            assertTrue("Expected failure on Zip Slip", res.isFailure)
+            assertTrue(res.exceptionOrNull() is SecurityException)
+            assertFalse("Partial extracted file should be deleted", File(outDir, "ok_dir/first.txt").exists())
+            assertFalse("Empty partial dir should be deleted", File(outDir, "ok_dir").exists())
+        } finally {
+            mixedSlipZip.delete()
+            outDir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test
+    fun `moveToTrash restoreFromTrash and permanentlyDelete operate physically on disk`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+        try {
+            val entry = fileService.createOrUpdateTextFile(
+                existingId = null,
+                name = "borrar_real.txt",
+                content = "Contenido fisico verificado 123",
+                parentId = null,
+                inVault = false
+            )
+            val originalPath = entry.diskPath!!
+            val originalFile = File(originalPath)
+            assertTrue("Original file should exist", originalFile.exists())
+
+            // Move to Trash must physically relocate out of original path
+            fileService.moveToTrash(listOf(entry.id))
+            assertFalse("Original file must be removed after moving to Trash", originalFile.exists())
+            val trashed = db.fileItemDao().getById(entry.id)!!
+            assertTrue(trashed.inTrash)
+            val trashFile = File(trashed.diskPath!!)
+            assertTrue("Physical trash file must exist", trashFile.exists())
+            assertEquals("Contenido fisico verificado 123", trashFile.readText())
+
+            // Restore from Trash must physically move it back
+            fileService.restoreFromTrash(listOf(entry.id))
+            assertFalse("Trash file must be gone after restore", trashFile.exists())
+            val restored = db.fileItemDao().getById(entry.id)!!
+            assertFalse(restored.inTrash)
+            val restoredFile = File(restored.diskPath!!)
+            assertTrue("Restored file must exist on disk", restoredFile.exists())
+            assertEquals("Contenido fisico verificado 123", restoredFile.readText())
+
+            // Permanent delete must physically remove from disk and DB
+            fileService.permanentlyDelete(listOf(entry.id))
+            assertFalse("File must not exist after permanent delete", restoredFile.exists())
+            assertEquals(null, db.fileItemDao().getById(entry.id))
+        } finally {
+            db.close()
+        }
         Unit
     }
 }

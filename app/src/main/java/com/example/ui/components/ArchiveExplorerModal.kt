@@ -88,6 +88,7 @@ fun ArchiveExplorerModal(
         password: String?
     ) -> Unit,
     onCompressFolderOrExplorer: () -> Unit,
+    onCancelExtraction: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var passwordInput by remember(targetEntry?.id) { mutableStateOf("") }
@@ -197,6 +198,17 @@ fun ArchiveExplorerModal(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp))
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = onCancelExtraction,
+                                modifier = Modifier.testTag("cancel_extraction_modal_button")
+                            ) {
+                                Text("Cancelar")
+                            }
+                        }
                     }
                 }
             }
@@ -599,7 +611,8 @@ fun ArchiveExplorerModal(
 @Composable
 fun ExtractionProgressDialog(
     label: String,
-    progress: Float
+    progress: Float,
+    onCancel: () -> Unit = {}
 ) {
     val pct = (progress.coerceIn(0f, 1f) * 100).toInt()
     Dialog(
@@ -663,6 +676,17 @@ fun ExtractionProgressDialog(
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp))
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("cancel_extraction_button")
+                    ) {
+                        Text("Cancelar")
+                    }
+                }
             }
         }
     }

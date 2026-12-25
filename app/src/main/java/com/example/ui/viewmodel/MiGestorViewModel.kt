@@ -27,6 +27,7 @@ import com.example.data.model.TrashAutoPurge
 import com.example.data.model.UpdateReleaseInfo
 import com.example.data.model.ViewMode
 import com.example.data.model.ZipCompressionLevel
+import com.example.services.AllFilesAccessRequiredException
 import com.example.services.ArchiveService
 import com.example.services.AuthService
 import com.example.services.CredentialVerifyResult
@@ -40,6 +41,8 @@ import com.example.services.StorageStats
 import com.example.services.UpdateService
 import com.example.services.WifiServerState
 import com.example.services.WifiTransferService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -135,6 +138,7 @@ data class MiGestorUiState(
     val bannerDismissed: Boolean = false,
     val statusMessage: String? = null,
     val lastTrashedUndoIds: List<String> = emptyList(),
+    val openAllFilesAccessEvent: Int = 0,
     val unlockedFolderIdsSession: Set<String> = emptySet()
 )
 
@@ -186,6 +190,7 @@ class MiGestorViewModel(
     val wifiState: StateFlow<WifiServerState> = wifiTransferService.state
 
     private var pendingAuthCallback: (() -> Unit)? = null
+    private var extractionJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -233,6 +238,39 @@ class MiGestorViewModel(
             val stats = fileService.getStorageStats()
             _uiState.update { it.copy(storageStats = stats) }
         }
+    }
+
+    private suspend fun refreshCurrentExplorerDirectory() {
+        val currentFolderId = _uiState.value.explorerFolderId
+        val currentExplorerFolder = currentFolderId?.let { id ->
+            allFiles.value.firstOrNull { it.id == id }
+        }
+        if (currentExplorerFolder != null && currentExplorerFolder.id.startsWith("real_")) {
+            fileService.syncRealDirectory(currentExplorerFolder)
+        } else if (_uiState.value.isUsingRealStorage && currentFolderId == null) {
+            fileService.syncRealDeviceStorage()
+        }
+    }
+
+    private fun handleStorageOperationError(e: Throwable, fallback: String) {
+        if (e is CancellationException) throw e
+        if (e is AllFilesAccessRequiredException) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = "Se requiere Acceso a todos los archivos",
+                    openAllFilesAccessEvent = it.openAllFilesAccessEvent + 1
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(statusMessage = e.localizedMessage ?: e.message ?: fallback)
+            }
+        }
+    }
+
+    fun cancelExtraction() {
+        extractionJob?.cancel()
+        extractionJob = null
     }
 
     fun refreshExternalStorages() {
@@ -896,14 +934,19 @@ class MiGestorViewModel(
     fun createFolder(name: String, inVault: Boolean) {
         viewModelScope.launch {
             val parentId = if (inVault) _uiState.value.vaultFolderId else _uiState.value.explorerFolderId
-            fileService.createFolder(
-                name = name,
-                parentId = parentId,
-                inVault = inVault,
-                storageSource = _uiState.value.selectedStorageSource,
-                isDecoy = _uiState.value.isDecoyMode && inVault
-            )
-            _uiState.update { it.copy(statusMessage = "Carpeta \"$name\" creada") }
+            try {
+                fileService.createFolder(
+                    name = name,
+                    parentId = parentId,
+                    inVault = inVault,
+                    storageSource = _uiState.value.selectedStorageSource,
+                    isDecoy = _uiState.value.isDecoyMode && inVault
+                )
+                if (!inVault) refreshCurrentExplorerDirectory()
+                _uiState.update { it.copy(statusMessage = "Carpeta \"$name\" creada") }
+            } catch (e: Throwable) {
+                handleStorageOperationError(e, "No se pudo crear la carpeta \"$name\"")
+            }
         }
     }
 
@@ -969,14 +1012,19 @@ class MiGestorViewModel(
     fun pasteClipboard(targetParentId: String?, targetInVault: Boolean) {
         val clip = _uiState.value.clipboard ?: return
         viewModelScope.launch {
-            if (clip.mode == ClipboardMode.COPY) {
-                fileService.copyEntries(clip.ids, targetParentId, targetInVault)
-                _uiState.update { it.copy(clipboard = null, statusMessage = "Copia completada") }
-            } else {
-                fileService.moveEntries(clip.ids, targetParentId, targetInVault)
-                _uiState.update { it.copy(clipboard = null, statusMessage = "Elementos movidos") }
+            try {
+                if (clip.mode == ClipboardMode.COPY) {
+                    fileService.copyEntries(clip.ids, targetParentId, targetInVault)
+                    _uiState.update { it.copy(clipboard = null, statusMessage = "Copia completada") }
+                } else {
+                    fileService.moveEntries(clip.ids, targetParentId, targetInVault)
+                    _uiState.update { it.copy(clipboard = null, statusMessage = "Elementos movidos") }
+                }
+                if (!targetInVault) refreshCurrentExplorerDirectory()
+                refreshStorageStats()
+            } catch (e: Throwable) {
+                handleStorageOperationError(e, "No se pudo completar la operación")
             }
-            refreshStorageStats()
         }
     }
 
@@ -986,14 +1034,19 @@ class MiGestorViewModel(
 
     fun moveEntriesToFolderDirect(ids: List<String>, targetParentId: String?, targetInVault: Boolean, copyInstead: Boolean = false) {
         viewModelScope.launch {
-            if (copyInstead) {
-                fileService.copyEntries(ids, targetParentId, targetInVault)
-                _uiState.update { it.copy(selectedIds = emptySet(), statusMessage = "Elementos copiados") }
-            } else {
-                fileService.moveEntries(ids, targetParentId, targetInVault)
-                _uiState.update { it.copy(selectedIds = emptySet(), statusMessage = "Elementos movidos") }
+            try {
+                if (copyInstead) {
+                    fileService.copyEntries(ids, targetParentId, targetInVault)
+                    _uiState.update { it.copy(selectedIds = emptySet(), statusMessage = "Elementos copiados") }
+                } else {
+                    fileService.moveEntries(ids, targetParentId, targetInVault)
+                    _uiState.update { it.copy(selectedIds = emptySet(), statusMessage = "Elementos movidos") }
+                }
+                if (!targetInVault) refreshCurrentExplorerDirectory()
+                refreshStorageStats()
+            } catch (e: Throwable) {
+                handleStorageOperationError(e, "No se pudo mover o copiar los elementos")
             }
-            refreshStorageStats()
         }
     }
 
@@ -1092,26 +1145,31 @@ class MiGestorViewModel(
         val lockedFolder = entries.firstOrNull { it.isFolder && it.isLocked }
         val executeDelete: () -> Unit = {
             viewModelScope.launch {
-                if (permanently) {
-                    fileService.permanentlyDelete(ids)
-                    _uiState.update {
-                        it.copy(
-                            selectedIds = emptySet(),
-                            lastTrashedUndoIds = emptyList(),
-                            statusMessage = "Eliminado definitivamente con sobrescritura segura"
-                        )
+                try {
+                    if (permanently) {
+                        fileService.permanentlyDelete(ids)
+                        _uiState.update {
+                            it.copy(
+                                selectedIds = emptySet(),
+                                lastTrashedUndoIds = emptyList(),
+                                statusMessage = "Eliminado definitivamente con sobrescritura segura"
+                            )
+                        }
+                    } else {
+                        fileService.moveToTrash(ids)
+                        _uiState.update {
+                            it.copy(
+                                selectedIds = emptySet(),
+                                lastTrashedUndoIds = ids,
+                                statusMessage = "Movido a la Papelera (${ids.size})"
+                            )
+                        }
                     }
-                } else {
-                    fileService.moveToTrash(ids)
-                    _uiState.update {
-                        it.copy(
-                            selectedIds = emptySet(),
-                            lastTrashedUndoIds = ids,
-                            statusMessage = "Movido a la Papelera (${ids.size})"
-                        )
-                    }
+                    refreshCurrentExplorerDirectory()
+                    refreshStorageStats()
+                } catch (e: Throwable) {
+                    handleStorageOperationError(e, "No se pudo eliminar el elemento")
                 }
-                refreshStorageStats()
             }
         }
 
@@ -1139,14 +1197,19 @@ class MiGestorViewModel(
     fun sendCleanupItemsToTrash(ids: List<String>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            fileService.moveToTrash(ids)
-            val res = fileService.scanCleanupCandidates(_uiState.value.largeThresholdBytes)
-            refreshStorageStats()
-            _uiState.update {
-                it.copy(
-                    cleanupScanResult = res,
-                    statusMessage = "${ids.size} elemento(s) enviado(s) a la Papelera"
-                )
+            try {
+                fileService.moveToTrash(ids)
+                refreshCurrentExplorerDirectory()
+                val res = fileService.scanCleanupCandidates(_uiState.value.largeThresholdBytes)
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        cleanupScanResult = res,
+                        statusMessage = "${ids.size} elemento(s) enviado(s) a la Papelera"
+                    )
+                }
+            } catch (e: Throwable) {
+                handleStorageOperationError(e, "No se pudieron mover los elementos a la Papelera")
             }
         }
     }
@@ -1328,19 +1391,29 @@ class MiGestorViewModel(
 
     fun restoreFromTrash(ids: List<String>) {
         viewModelScope.launch {
-            fileService.restoreFromTrash(ids)
-            refreshStorageStats()
-            _uiState.update { it.copy(statusMessage = "Restaurado en su ubicación original") }
+            try {
+                fileService.restoreFromTrash(ids)
+                refreshCurrentExplorerDirectory()
+                refreshStorageStats()
+                _uiState.update { it.copy(statusMessage = "Restaurado en su ubicación original") }
+            } catch (e: Throwable) {
+                handleStorageOperationError(e, "No se pudo restaurar de la Papelera")
+            }
         }
     }
 
     fun permanentlyDeleteTrashItem(entry: FileEntryEntity) {
         val execute = {
             viewModelScope.launch {
-                fileService.permanentlyDelete(listOf(entry.id))
-                refreshStorageStats()
-                _uiState.update {
-                    it.copy(statusMessage = "\"${entry.name}\" sobrescrito y eliminado definitivamente")
+                try {
+                    fileService.permanentlyDelete(listOf(entry.id))
+                    refreshCurrentExplorerDirectory()
+                    refreshStorageStats()
+                    _uiState.update {
+                        it.copy(statusMessage = "\"${entry.name}\" sobrescrito y eliminado definitivamente")
+                    }
+                } catch (e: Throwable) {
+                    handleStorageOperationError(e, "No se pudo eliminar definitivamente \"${entry.name}\"")
                 }
             }
         }
@@ -1360,10 +1433,15 @@ class MiGestorViewModel(
     fun emptyTrash() {
         val execute = {
             viewModelScope.launch {
-                fileService.emptyTrash()
-                refreshStorageStats()
-                _uiState.update {
-                    it.copy(statusMessage = "Papelera vaciada con borrado seguro")
+                try {
+                    fileService.emptyTrash()
+                    refreshCurrentExplorerDirectory()
+                    refreshStorageStats()
+                    _uiState.update {
+                        it.copy(statusMessage = "Papelera vaciada con borrado seguro")
+                    }
+                } catch (e: Throwable) {
+                    handleStorageOperationError(e, "No se pudo vaciar la Papelera")
                 }
             }
         }
@@ -1443,6 +1521,7 @@ class MiGestorViewModel(
         selectedPaths: Set<String>? = null,
         password: String? = null
     ) {
+        extractionJob?.cancel()
         val actionLabel = when (mode) {
             ArchiveExtractMode.SAME_FOLDER -> "Extrayendo ${entry.name} aquí..."
             ArchiveExtractMode.SUBFOLDER -> "Extrayendo ${entry.name} en carpeta..."
@@ -1455,47 +1534,59 @@ class MiGestorViewModel(
                 archiveError = null
             )
         }
-        viewModelScope.launch {
-            val res = fileService.extractArchiveEntry(
-                entryId = entry.id,
-                mode = mode,
-                customTargetParentId = customParentId,
-                customTargetInVault = customInVault,
-                selectedPaths = selectedPaths,
-                password = password,
-                onProgress = { p -> _uiState.update { it.copy(archiveProgress = p) } }
-            )
-            // Refresh current real directory if applicable so extracted items appear immediately
-            val currentExplorerFolder = _uiState.value.explorerFolderId?.let { id ->
-                allFiles.value.firstOrNull { it.id == id }
-            }
-            if (currentExplorerFolder != null && currentExplorerFolder.id.startsWith("real_")) {
-                fileService.syncRealDirectory(currentExplorerFolder)
-            } else if (_uiState.value.isUsingRealStorage && _uiState.value.explorerFolderId == null) {
-                fileService.syncRealDeviceStorage()
-            }
-            refreshStorageStats()
-            _uiState.update { state ->
-                res.fold(
-                    onSuccess = { extractRes ->
-                        state.copy(
-                            selectedIds = emptySet(),
-                            archiveProgress = null,
-                            archiveProgressLabel = null,
-                            archiveError = null,
-                            statusMessage = "Extraído(s) ${extractRes.extractedCount} archivo(s) en ${extractRes.destinationPath}"
-                        )
-                    },
-                    onFailure = { e ->
-                        val msg = e.localizedMessage ?: e.message ?: "Error al descomprimir (verifica la contraseña)"
-                        state.copy(
-                            archiveProgress = null,
-                            archiveProgressLabel = null,
-                            archiveError = msg,
-                            statusMessage = msg
-                        )
-                    }
+        extractionJob = viewModelScope.launch {
+            try {
+                val res = fileService.extractArchiveEntry(
+                    entryId = entry.id,
+                    mode = mode,
+                    customTargetParentId = customParentId,
+                    customTargetInVault = customInVault,
+                    selectedPaths = selectedPaths,
+                    password = password,
+                    onProgress = { p -> _uiState.update { it.copy(archiveProgress = p) } }
                 )
+                refreshCurrentExplorerDirectory()
+                refreshStorageStats()
+                _uiState.update { state ->
+                    res.fold(
+                        onSuccess = { extractRes ->
+                            state.copy(
+                                selectedIds = emptySet(),
+                                archiveProgress = null,
+                                archiveProgressLabel = null,
+                                archiveError = null,
+                                statusMessage = "Extraído(s) ${extractRes.extractedCount} archivo(s) en ${extractRes.destinationPath}"
+                            )
+                        },
+                        onFailure = { e ->
+                            val isPerm = e is AllFilesAccessRequiredException
+                            val msg = if (isPerm) {
+                                "Se requiere Acceso a todos los archivos"
+                            } else {
+                                e.localizedMessage ?: e.message ?: "Error al descomprimir (verifica la contraseña)"
+                            }
+                            state.copy(
+                                archiveProgress = null,
+                                archiveProgressLabel = null,
+                                archiveError = msg,
+                                statusMessage = msg,
+                                openAllFilesAccessEvent = if (isPerm) state.openAllFilesAccessEvent + 1 else state.openAllFilesAccessEvent
+                            )
+                        }
+                    )
+                }
+            } catch (_: CancellationException) {
+                refreshCurrentExplorerDirectory()
+                _uiState.update {
+                    it.copy(
+                        archiveProgress = null,
+                        archiveProgressLabel = null,
+                        archiveError = null,
+                        statusMessage = "Extracción cancelada (archivos parciales eliminados)"
+                    )
+                }
+            } finally {
+                extractionJob = null
             }
         }
     }

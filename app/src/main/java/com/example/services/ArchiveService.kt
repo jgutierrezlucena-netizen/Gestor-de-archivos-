@@ -5,7 +5,10 @@ import com.example.data.model.ArchiveInspectionResult
 import com.example.data.model.ZipCompressionLevel
 import com.github.junrar.Archive
 import com.github.junrar.exception.RarException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.exception.ZipException
@@ -24,16 +27,18 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.zip.ZipFile as JavaZipFile
 import java.util.zip.ZipInputStream
 
 data class ExtractSummary(
     val extractedFiles: Int,
     val createdDirs: Int,
-    val destinationPath: String
+    val destinationPath: String,
+    val extractedPaths: List<String> = emptyList()
 )
 
 object ArchiveService {
-    private const val BUFFER_SIZE = 32 * 1024
+    private const val BUFFER_SIZE = 8192
 
     private val supportedExtensions = listOf(
         ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz",
@@ -130,7 +135,12 @@ object ArchiveService {
         }
     }
 
-    private fun copyStreamToFile(input: InputStream, targetFile: File): Long {
+    private fun copyStreamToFile(
+        input: InputStream,
+        targetFile: File,
+        checkActive: () -> Unit,
+        onBytes: (Long) -> Unit = {}
+    ): Long {
         targetFile.parentFile?.let { parent ->
             if (!parent.exists() && !parent.mkdirs()) {
                 throw java.io.IOException("No se pudo crear la carpeta: ${parent.absolutePath}")
@@ -140,13 +150,51 @@ object ArchiveService {
         val buffer = ByteArray(BUFFER_SIZE)
         FileOutputStream(targetFile).use { fos ->
             while (true) {
+                checkActive()
                 val read = input.read(buffer)
                 if (read <= 0) break
                 fos.write(buffer, 0, read)
                 total += read
+                onBytes(read.toLong())
             }
+            fos.flush()
         }
         return total
+    }
+
+    private fun ensureDirWithTracking(
+        dir: File,
+        createdDirs: MutableList<File>
+    ): Boolean {
+        if (dir.exists()) return false
+        val missingChain = mutableListOf<File>()
+        var cursor: File? = dir
+        while (cursor != null && !cursor.exists()) {
+            missingChain.add(cursor)
+            cursor = cursor.parentFile
+        }
+        if (!dir.mkdirs() && !dir.exists()) {
+            throw java.io.IOException("No se pudo crear la carpeta: ${dir.absolutePath}")
+        }
+        // Record from shallowest to deepest so reverse cleanup removes empty nested dirs cleanly
+        missingChain.asReversed().forEach { createdDirs.add(it) }
+        return true
+    }
+
+    private fun cleanupPartialExtraction(
+        createdFiles: List<File>,
+        createdDirs: List<File>
+    ) {
+        createdFiles.asReversed().forEach { f ->
+            runCatching { if (f.exists() && f.isFile) f.delete() }
+        }
+        createdDirs.asReversed().forEach { d ->
+            runCatching {
+                if (d.exists() && d.isDirectory && d.listFiles().isNullOrEmpty()) {
+                    d.delete()
+                }
+            }
+        }
     }
 
     suspend fun inspectArchive(
@@ -158,7 +206,7 @@ object ArchiveService {
             val lower = archiveName.lowercase()
             val fmt = detectArchiveFormatLabel(archiveName)
             when {
-                lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".apk") -> {
+                lower.endsWith(".zip") || lower.endsWith(".jar") -> {
                     val zip = ZipFile(file)
                     if (!password.isNullOrEmpty()) zip.setPassword(password.toCharArray())
                     val headers = zip.fileHeaders
@@ -365,25 +413,38 @@ object ArchiveService {
         password: String? = null,
         onProgress: (Float) -> Unit = {}
     ): Result<ExtractSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+        val ctx = currentCoroutineContext()
+        val checkActive: () -> Unit = { ctx.ensureActive() }
+        val createdFiles = mutableListOf<File>()
+        val createdDirs = mutableListOf<File>()
+        val destExistedBefore = destDir.exists()
+
+        try {
+            checkActive()
             if (!file.exists()) {
                 throw java.io.FileNotFoundException("El archivo comprimido no existe: ${file.name}")
             }
             if (!destDir.exists() && !destDir.mkdirs()) {
                 throw java.io.IOException("No se pudo crear la carpeta de destino: ${destDir.absolutePath}")
             }
+            if (!destExistedBefore) {
+                createdDirs.add(destDir)
+            }
             val destRootCanonical = destDir.canonicalPath
             val lower = archiveName.lowercase()
             onProgress(0.03f)
 
             val (filesCount, dirsCount) = when {
-                lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".apk") -> {
+                lower.endsWith(".zip") || lower.endsWith(".jar") -> {
                     extractZipToDirectory(
                         file = file,
                         destDir = destDir,
                         destRootCanonical = destRootCanonical,
                         selectedPaths = selectedPaths,
                         password = password,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        checkActive = checkActive,
                         onProgress = onProgress
                     )
                 }
@@ -394,6 +455,9 @@ object ArchiveService {
                         destDir = destDir,
                         destRootCanonical = destRootCanonical,
                         selectedPaths = selectedPaths,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        checkActive = checkActive,
                         onProgress = onProgress
                     )
                 }
@@ -404,6 +468,9 @@ object ArchiveService {
                         destDir = destDir,
                         destRootCanonical = destRootCanonical,
                         selectedPaths = selectedPaths,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        checkActive = checkActive,
                         onProgress = onProgress
                     )
                 }
@@ -414,6 +481,9 @@ object ArchiveService {
                         destDir = destDir,
                         destRootCanonical = destRootCanonical,
                         selectedPaths = selectedPaths,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        checkActive = checkActive,
                         onProgress = onProgress
                     )
                 }
@@ -424,6 +494,9 @@ object ArchiveService {
                         destDir = destDir,
                         destRootCanonical = destRootCanonical,
                         selectedPaths = selectedPaths,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        checkActive = checkActive,
                         onProgress = onProgress
                     )
                 }
@@ -432,8 +505,10 @@ object ArchiveService {
                     val outName = stripArchiveExtension(archiveName)
                     val target = resolveSafeTarget(destDir, destRootCanonical, outName)
                         ?: error("Nombre de salida inválido para $archiveName")
+                    target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                    if (!target.exists()) createdFiles.add(target)
                     GzipCompressorInputStream(BufferedInputStream(FileInputStream(file), BUFFER_SIZE)).use { gzis ->
-                        copyStreamToFile(gzis, target)
+                        copyStreamToFile(gzis, target, checkActive)
                     }
                     1 to 0
                 }
@@ -442,8 +517,10 @@ object ArchiveService {
                     val outName = stripArchiveExtension(archiveName)
                     val target = resolveSafeTarget(destDir, destRootCanonical, outName)
                         ?: error("Nombre de salida inválido para $archiveName")
+                    target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                    if (!target.exists()) createdFiles.add(target)
                     BZip2CompressorInputStream(BufferedInputStream(FileInputStream(file), BUFFER_SIZE)).use { bzis ->
-                        copyStreamToFile(bzis, target)
+                        copyStreamToFile(bzis, target, checkActive)
                     }
                     1 to 0
                 }
@@ -452,8 +529,10 @@ object ArchiveService {
                     val outName = stripArchiveExtension(archiveName)
                     val target = resolveSafeTarget(destDir, destRootCanonical, outName)
                         ?: error("Nombre de salida inválido para $archiveName")
+                    target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                    if (!target.exists()) createdFiles.add(target)
                     XZCompressorInputStream(BufferedInputStream(FileInputStream(file), BUFFER_SIZE)).use { xzis ->
-                        copyStreamToFile(xzis, target)
+                        copyStreamToFile(xzis, target, checkActive)
                     }
                     1 to 0
                 }
@@ -465,6 +544,9 @@ object ArchiveService {
                         destRootCanonical = destRootCanonical,
                         selectedPaths = selectedPaths,
                         password = password,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        checkActive = checkActive,
                         onProgress = onProgress
                     )
                 }
@@ -476,6 +558,9 @@ object ArchiveService {
                         destRootCanonical = destRootCanonical,
                         selectedPaths = selectedPaths,
                         password = password,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        checkActive = checkActive,
                         onProgress = onProgress
                     )
                 }
@@ -483,14 +568,22 @@ object ArchiveService {
                 else -> error("Formato no compatible para extracción en Android: $archiveName")
             }
 
+            checkActive()
             onProgress(1f)
-            ExtractSummary(
-                extractedFiles = filesCount,
-                createdDirs = dirsCount,
-                destinationPath = destDir.absolutePath
+            Result.success(
+                ExtractSummary(
+                    extractedFiles = filesCount,
+                    createdDirs = dirsCount,
+                    destinationPath = destDir.absolutePath,
+                    extractedPaths = createdFiles.map { it.absolutePath }
+                )
             )
-        }.recoverCatching { e ->
-            throw mapArchiveException(e, archiveName)
+        } catch (ce: CancellationException) {
+            cleanupPartialExtraction(createdFiles, createdDirs)
+            throw ce
+        } catch (t: Throwable) {
+            cleanupPartialExtraction(createdFiles, createdDirs)
+            Result.failure(mapArchiveException(t, archiveName))
         }
     }
 
@@ -500,6 +593,9 @@ object ArchiveService {
         destRootCanonical: String,
         selectedPaths: Set<String>?,
         password: String?,
+        createdFiles: MutableList<File>,
+        createdDirs: MutableList<File>,
+        checkActive: () -> Unit,
         onProgress: (Float) -> Unit
     ): Pair<Int, Int> {
         val zip4jProbe = try {
@@ -509,7 +605,60 @@ object ArchiveService {
         }
         val needsZip4j = !password.isNullOrEmpty() || (zip4jProbe?.isEncrypted == true)
         if (!needsZip4j) {
-            // Fast streaming via java.util.zip.ZipInputStream with strict Zip Slip guard
+            // Prefer java.util.zip.ZipFile for random-access stability, exact entry sizes, and clean ZIP64 support
+            val openedZipFile = try {
+                JavaZipFile(file)
+            } catch (_: Exception) {
+                null
+            }
+            if (openedZipFile != null) {
+                openedZipFile.use { zf ->
+                    val entriesList = zf.entries().toList()
+                    val totalBytes = entriesList.sumOf { if (it.isDirectory || it.size < 0L) 0L else it.size }.coerceAtLeast(1L)
+                    val totalCount = entriesList.size.coerceAtLeast(1)
+                    var processedBytes = 0L
+                    var processedCount = 0
+                    var filesCount = 0
+                    var dirsCount = 0
+                    for (entry in entriesList) {
+                        checkActive()
+                        val clean = entry.name.replace('\\', '/').trim('/')
+                        if (clean.isNotEmpty() && isEntrySelected(clean, selectedPaths)) {
+                            val target = resolveSafeTarget(destDir, destRootCanonical, entry.name)
+                            if (target != null) {
+                                if (entry.isDirectory) {
+                                    if (ensureDirWithTracking(target, createdDirs)) dirsCount++
+                                } else {
+                                    target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                                    val existed = target.exists()
+                                    zf.getInputStream(entry).use { input ->
+                                        if (!existed) createdFiles.add(target)
+                                        try {
+                                            copyStreamToFile(input, target, checkActive) { chunk ->
+                                                processedBytes += chunk
+                                                if (totalBytes > 1L) {
+                                                    onProgress((0.05f + 0.9f * (processedBytes.toFloat() / totalBytes)).coerceAtMost(0.95f))
+                                                }
+                                            }
+                                        } catch (t: Throwable) {
+                                            if (existed) runCatching { target.delete() }
+                                            throw t
+                                        }
+                                    }
+                                    filesCount++
+                                }
+                            }
+                        }
+                        processedCount++
+                        if (totalBytes <= 1L) {
+                            onProgress((0.05f + 0.9f * (processedCount.toFloat() / totalCount)).coerceAtMost(0.95f))
+                        }
+                    }
+                    return filesCount to dirsCount
+                }
+            }
+
+            // Fallback streaming via ZipInputStream with 8192 buffer and strict Zip Slip guard
             val totalEntriesHint = zip4jProbe?.fileHeaders?.size?.coerceAtLeast(1) ?: 1
             var filesCount = 0
             var dirsCount = 0
@@ -517,14 +666,17 @@ object ArchiveService {
             ZipInputStream(BufferedInputStream(FileInputStream(file), BUFFER_SIZE)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
+                    checkActive()
                     val clean = entry.name.replace('\\', '/').trim('/')
                     if (clean.isNotEmpty() && isEntrySelected(clean, selectedPaths)) {
                         val target = resolveSafeTarget(destDir, destRootCanonical, entry.name)
                         if (target != null) {
                             if (entry.isDirectory) {
-                                if (!target.exists() && target.mkdirs()) dirsCount++
+                                if (ensureDirWithTracking(target, createdDirs)) dirsCount++
                             } else {
-                                copyStreamToFile(zis, target)
+                                target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                                if (!target.exists()) createdFiles.add(target)
+                                copyStreamToFile(zis, target, checkActive)
                                 filesCount++
                             }
                         }
@@ -550,15 +702,18 @@ object ArchiveService {
         var filesCount = 0
         var dirsCount = 0
         headers.forEachIndexed { idx, fh ->
+            checkActive()
             val clean = fh.fileName.replace('\\', '/').trim('/')
             if (clean.isNotEmpty() && isEntrySelected(clean, selectedPaths)) {
                 val target = resolveSafeTarget(destDir, destRootCanonical, fh.fileName)
                 if (target != null) {
                     if (fh.isDirectory) {
-                        if (!target.exists() && target.mkdirs()) dirsCount++
+                        if (ensureDirWithTracking(target, createdDirs)) dirsCount++
                     } else {
+                        target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                        if (!target.exists()) createdFiles.add(target)
                         zip.getInputStream(fh).use { input ->
-                            copyStreamToFile(input, target)
+                            copyStreamToFile(input, target, checkActive)
                         }
                         filesCount++
                     }
@@ -574,6 +729,9 @@ object ArchiveService {
         destDir: File,
         destRootCanonical: String,
         selectedPaths: Set<String>?,
+        createdFiles: MutableList<File>,
+        createdDirs: MutableList<File>,
+        checkActive: () -> Unit,
         onProgress: (Float) -> Unit
     ): Pair<Int, Int> {
         var filesCount = 0
@@ -581,14 +739,17 @@ object ArchiveService {
         TarArchiveInputStream(input).use { tis ->
             var entry = tis.nextTarEntry
             while (entry != null) {
+                checkActive()
                 val clean = entry.name.replace('\\', '/').trim('/')
                 if (clean.isNotEmpty() && isEntrySelected(clean, selectedPaths)) {
                     val target = resolveSafeTarget(destDir, destRootCanonical, entry.name)
                     if (target != null) {
                         if (entry.isDirectory) {
-                            if (!target.exists() && target.mkdirs()) dirsCount++
+                            if (ensureDirWithTracking(target, createdDirs)) dirsCount++
                         } else {
-                            copyStreamToFile(tis, target)
+                            target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                            if (!target.exists()) createdFiles.add(target)
+                            copyStreamToFile(tis, target, checkActive)
                             filesCount++
                             onProgress((0.1f + filesCount * 0.08f).coerceAtMost(0.95f))
                         }
@@ -606,6 +767,9 @@ object ArchiveService {
         destRootCanonical: String,
         selectedPaths: Set<String>?,
         password: String?,
+        createdFiles: MutableList<File>,
+        createdDirs: MutableList<File>,
+        checkActive: () -> Unit,
         onProgress: (Float) -> Unit
     ): Pair<Int, Int> {
         val sz = if (!password.isNullOrEmpty()) {
@@ -619,24 +783,24 @@ object ArchiveService {
         sz.use { archive ->
             var entry = archive.nextEntry
             while (entry != null) {
+                checkActive()
                 val clean = entry.name.replace('\\', '/').trim('/')
                 if (clean.isNotEmpty() && isEntrySelected(clean, selectedPaths)) {
                     val target = resolveSafeTarget(destDir, destRootCanonical, entry.name)
                     if (target != null) {
                         if (entry.isDirectory) {
-                            if (!target.exists() && target.mkdirs()) dirsCount++
+                            if (ensureDirWithTracking(target, createdDirs)) dirsCount++
                         } else {
-                            target.parentFile?.let { parent ->
-                                if (!parent.exists() && !parent.mkdirs()) {
-                                    throw java.io.IOException("No se pudo crear la carpeta: ${parent.absolutePath}")
-                                }
-                            }
+                            target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                            if (!target.exists()) createdFiles.add(target)
                             FileOutputStream(target).use { fos ->
                                 while (true) {
+                                    checkActive()
                                     val r = archive.read(buffer)
                                     if (r <= 0) break
                                     fos.write(buffer, 0, r)
                                 }
+                                fos.flush()
                             }
                             filesCount++
                             onProgress((0.1f + filesCount * 0.08f).coerceAtMost(0.95f))
@@ -655,6 +819,9 @@ object ArchiveService {
         destRootCanonical: String,
         selectedPaths: Set<String>?,
         password: String?,
+        createdFiles: MutableList<File>,
+        createdDirs: MutableList<File>,
+        checkActive: () -> Unit,
         onProgress: (Float) -> Unit
     ): Pair<Int, Int> {
         if (isRar5Header(file)) {
@@ -674,20 +841,19 @@ object ArchiveService {
             }
             val total = headers.size.coerceAtLeast(1)
             headers.forEachIndexed { idx, fh ->
+                checkActive()
                 val clean = fh.fileName.replace('\\', '/').trim('/')
                 if (clean.isNotEmpty() && isEntrySelected(clean, selectedPaths)) {
                     val target = resolveSafeTarget(destDir, destRootCanonical, fh.fileName)
                     if (target != null) {
                         if (fh.isDirectory) {
-                            if (!target.exists() && target.mkdirs()) dirsCount++
+                            if (ensureDirWithTracking(target, createdDirs)) dirsCount++
                         } else {
-                            target.parentFile?.let { parent ->
-                                if (!parent.exists() && !parent.mkdirs()) {
-                                    throw java.io.IOException("No se pudo crear la carpeta: ${parent.absolutePath}")
-                                }
-                            }
+                            target.parentFile?.let { ensureDirWithTracking(it, createdDirs) }
+                            if (!target.exists()) createdFiles.add(target)
                             FileOutputStream(target).use { fos ->
                                 arch.extractFile(fh, fos)
+                                fos.flush()
                             }
                             filesCount++
                         }
@@ -700,7 +866,7 @@ object ArchiveService {
     }
 
     private fun mapArchiveException(e: Throwable, archiveName: String): Throwable {
-        if (e is SecurityException) return e
+        if (e is SecurityException || e is CancellationException) return e
         val msg = e.localizedMessage ?: e.message ?: "error desconocido"
         return when {
             e is ZipException && (msg.contains("password", true) || msg.contains("wrong", true) || msg.contains("decrypt", true)) ->
@@ -750,7 +916,7 @@ object ArchiveService {
             onProgress(0.1f)
 
             when {
-                lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".apk") -> {
+                lower.endsWith(".zip") || lower.endsWith(".jar") -> {
                     val zip = ZipFile(file)
                     if (!password.isNullOrEmpty()) zip.setPassword(password.toCharArray())
                     val headers = zip.fileHeaders.filter { !it.isDirectory }

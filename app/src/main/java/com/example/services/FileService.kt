@@ -13,9 +13,11 @@ import android.graphics.Shader
 import android.graphics.pdf.PdfDocument
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
@@ -32,18 +34,20 @@ import com.example.data.model.IntegrityCheckResult
 import com.example.data.model.SecuritySettings
 import com.example.data.model.StorageSource
 import com.example.data.model.ZipCompressionLevel
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
-import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -673,24 +677,30 @@ class FileService(
                 (parent == null && StoragePermissionHelper.hasAllFilesAccess(context)))
         if (isRealTarget) {
             val baseDir = parent?.diskPath?.let { File(it) } ?: StoragePermissionHelper.getPrimaryExternalStorageDir()
+            requireAllFilesAccessForPath(baseDir)
             val realDir = File(baseDir, cleanName)
-            if (realDir.mkdirs() || realDir.exists()) {
-                val entry = FileEntryEntity(
-                    id = realEntryId(realDir),
-                    name = realDir.name,
-                    isFolder = true,
-                    parentId = parentId,
-                    inVault = false,
-                    diskPath = realDir.absolutePath,
-                    originalPath = realDir.absolutePath,
-                    createdAt = now,
-                    modifiedAt = realDir.lastModified().takeIf { it > 0L } ?: now,
-                    isDecoy = false,
-                    storageSource = storageSource.name
-                )
-                fileDao.upsert(entry)
-                return@withContext entry
+            if (realDir.exists() && !realDir.isDirectory) {
+                throw IOException("Ya existe un archivo con el nombre \"$cleanName\" en ${baseDir.absolutePath}")
             }
+            if (!realDir.exists() && !realDir.mkdirs()) {
+                throw IOException("No se pudo crear la carpeta física: ${realDir.absolutePath}")
+            }
+            val entry = FileEntryEntity(
+                id = realEntryId(realDir),
+                name = realDir.name,
+                isFolder = true,
+                parentId = parentId,
+                inVault = false,
+                diskPath = realDir.absolutePath,
+                originalPath = realDir.absolutePath,
+                createdAt = now,
+                modifiedAt = realDir.lastModified().takeIf { it > 0L } ?: now,
+                isDecoy = false,
+                storageSource = storageSource.name
+            )
+            fileDao.upsert(entry)
+            MediaScannerConnection.scanFile(context, arrayOf(realDir.absolutePath), null, null)
+            return@withContext entry
         }
         val folder = FileEntryEntity(
             id = UUID.randomUUID().toString(),
@@ -983,21 +993,212 @@ class FileService(
             }
         }
 
+        val targetParentEntry = targetParentId?.let { byId[it] }
+        val targetRealDir: File? = if (!targetInVault) {
+            when {
+                targetParentEntry != null && targetParentEntry.id.startsWith("real_") && targetParentEntry.diskPath != null ->
+                    File(targetParentEntry.diskPath)
+                targetParentId == null && ids.any { byId[it]?.id?.startsWith("real_") == true } &&
+                    StoragePermissionHelper.hasAllFilesAccess(context) ->
+                    StoragePermissionHelper.getPrimaryExternalStorageDir()
+                else -> null
+            }
+        } else null
+
+        if (targetRealDir != null) {
+            requireAllFilesAccessForPath(targetRealDir)
+        }
+
         ids.forEach { id ->
             val entry = byId[id] ?: return@forEach
             if (entry.isFolder && isDescendant(targetParentId, entry.id)) return@forEach
-            fileDao.update(
-                entry.copy(
-                    parentId = targetParentId,
-                    inVault = targetInVault,
-                    modifiedAt = System.currentTimeMillis()
+
+            var updatedDiskPath = entry.diskPath
+            var updatedId = entry.id
+            var updatedOriginalPath = entry.originalPath
+
+            if (entry.diskPath != null && entry.id.startsWith("real_")) {
+                val srcFile = File(entry.diskPath)
+                if (srcFile.exists()) {
+                    requireAllFilesAccessForPath(srcFile)
+                    if (targetRealDir != null) {
+                        val destFile = File(targetRealDir, srcFile.name)
+                        if (destFile.canonicalPath != srcFile.canonicalPath) {
+                            movePathPhysicallyVerified(srcFile, destFile, "mover")
+                            updatedDiskPath = destFile.absolutePath
+                            updatedOriginalPath = destFile.absolutePath
+                            updatedId = realEntryId(destFile)
+                            scanPaths(listOf(srcFile.absolutePath, destFile.absolutePath))
+                        }
+                    }
+                }
+            }
+
+            if (updatedId != entry.id) {
+                fileDao.deleteByIds(listOf(entry.id))
+                fileDao.upsert(
+                    entry.copy(
+                        id = updatedId,
+                        parentId = targetParentId,
+                        inVault = targetInVault,
+                        diskPath = updatedDiskPath,
+                        originalPath = updatedOriginalPath,
+                        modifiedAt = System.currentTimeMillis()
+                    )
                 )
-            )
+            } else {
+                fileDao.update(
+                    entry.copy(
+                        parentId = targetParentId,
+                        inVault = targetInVault,
+                        diskPath = updatedDiskPath,
+                        originalPath = updatedOriginalPath,
+                        modifiedAt = System.currentTimeMillis()
+                    )
+                )
+            }
             if (entry.isFolder && entry.inVault != targetInVault) {
                 all.filter { it.parentId == entry.id }.forEach { child ->
                     updateVaultRecursive(child.id, targetInVault)
                 }
             }
+        }
+    }
+
+    private fun requireAllFilesAccessForPath(file: File) {
+        if (!StoragePermissionHelper.isInsideAppPrivateStorage(context, file) &&
+            !StoragePermissionHelper.hasAllFilesAccess(context)
+        ) {
+            throw AllFilesAccessRequiredException(
+                "Se requiere Acceso a todos los archivos para modificar: ${file.absolutePath}"
+            )
+        }
+    }
+
+    private fun computeDiskSizeRecursive(file: File): Pair<Long, Int> {
+        if (!file.exists()) return 0L to 0
+        if (!file.isDirectory) return file.length().coerceAtLeast(0L) to 1
+        var totalBytes = 0L
+        var totalFiles = 0
+        file.walkTopDown().forEach { node ->
+            if (node.isFile) {
+                totalBytes += node.length().coerceAtLeast(0L)
+                totalFiles++
+            }
+        }
+        return totalBytes to totalFiles
+    }
+
+    private fun tryDeleteViaMediaStore(file: File): Boolean {
+        return try {
+            val uri = MediaStore.Files.getContentUri("external")
+            val rows = context.contentResolver.delete(
+                uri,
+                "${MediaStore.MediaColumns.DATA} = ?",
+                arrayOf(file.absolutePath)
+            )
+            rows > 0 && !file.exists()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun scanPaths(paths: List<String>) {
+        if (paths.isEmpty()) return
+        runCatching {
+            MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+        }
+    }
+
+    private fun deletePathVerified(file: File, actionLabel: String) {
+        if (!file.exists()) return
+        requireAllFilesAccessForPath(file)
+        val deleted = if (file.isDirectory) {
+            file.deleteRecursively()
+        } else {
+            secureWipeAndDelete(file)
+        }
+        if (!deleted || file.exists()) {
+            // Second attempt with direct delete
+            val retryDeleted = if (file.isDirectory) file.deleteRecursively() else file.delete()
+            if ((!retryDeleted || file.exists()) && file.isFile) {
+                tryDeleteViaMediaStore(file)
+            }
+        }
+        if (file.exists()) {
+            throw IOException(
+                "No se pudo $actionLabel físicamente ${file.absolutePath} (permiso denegado o archivo en uso)"
+            )
+        }
+        scanPaths(listOf(file.absolutePath))
+    }
+
+    private fun movePathPhysicallyVerified(src: File, dst: File, actionLabel: String) {
+        if (!src.exists()) {
+            throw IOException("El archivo de origen no existe: ${src.absolutePath}")
+        }
+        requireAllFilesAccessForPath(src)
+        requireAllFilesAccessForPath(dst)
+
+        if (src.canonicalPath == dst.canonicalPath) return
+        dst.parentFile?.let { parent ->
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IOException("No se pudo crear la carpeta destino: ${parent.absolutePath}")
+            }
+        }
+
+        if (src.renameTo(dst) && !src.exists() && dst.exists()) {
+            return
+        }
+
+        // Fallback: copy -> verify exact size/count -> delete source and verify !src.exists()
+        val (srcBytes, srcFileCount) = computeDiskSizeRecursive(src)
+        var copySucceeded = false
+        try {
+            if (src.isDirectory) {
+                if (dst.exists() && !dst.deleteRecursively()) {
+                    throw IOException("No se pudo reemplazar la carpeta destino: ${dst.absolutePath}")
+                }
+                val copiedOk = src.copyRecursively(dst, overwrite = true)
+                val (dstBytes, dstFileCount) = computeDiskSizeRecursive(dst)
+                if (!copiedOk || dstBytes != srcBytes || dstFileCount != srcFileCount) {
+                    throw IOException(
+                        "Verificación fallida al copiar carpeta ${src.name} (origen: $srcBytes B / $srcFileCount arch, destino: $dstBytes B / $dstFileCount arch)"
+                    )
+                }
+                copySucceeded = true
+            } else {
+                FileInputStream(src).use { input ->
+                    FileOutputStream(dst).use { output ->
+                        input.copyTo(output, 8192)
+                        output.flush()
+                    }
+                }
+                if (!dst.exists() || dst.length() != srcBytes) {
+                    throw IOException(
+                        "Verificación fallida al copiar ${src.name} (origen: $srcBytes B, destino: ${dst.length()} B)"
+                    )
+                }
+                copySucceeded = true
+            }
+        } catch (t: Throwable) {
+            if (!copySucceeded) {
+                runCatching { if (dst.isDirectory) dst.deleteRecursively() else dst.delete() }
+            }
+            throw IOException("Error al $actionLabel ${src.absolutePath}: ${t.localizedMessage ?: t.message}", t)
+        }
+
+        // Now remove original physically and verify removal
+        val deletedSrc = if (src.isDirectory) src.deleteRecursively() else src.delete()
+        if (!deletedSrc || src.exists()) {
+            if (src.isFile) tryDeleteViaMediaStore(src)
+        }
+        if (src.exists()) {
+            // Roll back destination copy so we don't duplicate when move fails
+            runCatching { if (dst.isDirectory) dst.deleteRecursively() else dst.delete() }
+            throw IOException(
+                "No se pudo eliminar el origen ${src.absolutePath} tras copiarlo a destino (permiso denegado o archivo en uso)"
+            )
         }
     }
 
@@ -1014,24 +1215,11 @@ class FileService(
             if (!diskPath.isNullOrBlank()) {
                 val srcFile = File(diskPath)
                 if (srcFile.exists()) {
+                    requireAllFilesAccessForPath(srcFile)
                     val trashFile = File(trashDir, "${entry.id}_${sanitizeFilename(entry.name)}")
-                    val moved = srcFile.renameTo(trashFile) || try {
-                        if (srcFile.isDirectory) {
-                            srcFile.copyRecursively(trashFile, overwrite = true)
-                            srcFile.deleteRecursively()
-                        } else {
-                            srcFile.copyTo(trashFile, overwrite = true)
-                            srcFile.delete()
-                        }
-                        true
-                    } catch (e: Exception) {
-                        false
-                    }
-                    if (!moved && srcFile.exists()) {
-                        error("No se pudo mover físicamente ${srcFile.absolutePath} a la papelera")
-                    }
+                    movePathPhysicallyVerified(srcFile, trashFile, "mover a la papelera")
                     newDiskPath = trashFile.absolutePath
-                    android.media.MediaScannerConnection.scanFile(context, arrayOf(srcFile.absolutePath), null, null)
+                    scanPaths(listOf(srcFile.absolutePath))
                 }
             }
             val pathLabel = buildReadablePath(entry, byId)
@@ -1069,23 +1257,10 @@ class FileService(
                     } catch (_: Exception) {
                         File(storageRoot, "${entry.id}_${sanitizeFilename(entry.name)}")
                     }
-                    targetPath.parentFile?.mkdirs()
-                    val restored = trashFile.renameTo(targetPath) || try {
-                        if (trashFile.isDirectory) {
-                            trashFile.copyRecursively(targetPath, overwrite = true)
-                            trashFile.deleteRecursively()
-                        } else {
-                            trashFile.copyTo(targetPath, overwrite = true)
-                            trashFile.delete()
-                        }
-                        true
-                    } catch (_: Exception) {
-                        false
-                    }
-                    if (restored) {
-                        restoredDiskPath = targetPath.absolutePath
-                        android.media.MediaScannerConnection.scanFile(context, arrayOf(targetPath.absolutePath), null, null)
-                    }
+                    requireAllFilesAccessForPath(targetPath)
+                    movePathPhysicallyVerified(trashFile, targetPath, "restaurar de la papelera")
+                    restoredDiskPath = targetPath.absolutePath
+                    scanPaths(listOf(targetPath.absolutePath))
                 }
             }
             val originalParent = entry.originalParentId
@@ -1107,9 +1282,10 @@ class FileService(
 
     fun secureWipeAndDelete(file: File): Boolean {
         if (!file.exists()) return true
+        if (file.isDirectory) return file.deleteRecursively()
         return try {
             val length = file.length()
-            if (length > 0L) {
+            if (length > 0L && file.canWrite()) {
                 RandomAccessFile(file, "rws").use { raf ->
                     val buffer = ByteArray(minOf(length, 65536L).toInt())
                     raf.seek(0L)
@@ -1130,9 +1306,9 @@ class FileService(
                     raf.fd.sync()
                 }
             }
-            if (file.isDirectory) file.deleteRecursively() else file.delete()
+            file.delete() && !file.exists()
         } catch (_: Exception) {
-            if (file.isDirectory) file.deleteRecursively() else file.delete()
+            file.delete() && !file.exists()
         }
     }
 
@@ -1148,18 +1324,15 @@ class FileService(
         }
         ids.forEach { collectRecursive(it) }
 
-        all.filter { it.id in toDeleteIds }.forEach { entry ->
+        val entriesToDelete = all.filter { it.id in toDeleteIds }
+            // Delete children before parent directories so folders clean up reliably
+            .sortedBy { if (it.isFolder) 1 else 0 }
+
+        entriesToDelete.forEach { entry ->
             entry.diskPath?.let { path ->
                 val file = File(path)
                 if (file.exists()) {
-                    secureWipeAndDelete(file)
-                    if (file.exists()) {
-                        if (file.isDirectory) file.deleteRecursively() else file.delete()
-                    }
-                    if (file.exists()) {
-                        error("No se pudo borrar físicamente el archivo de disco: ${file.absolutePath}")
-                    }
-                    android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                    deletePathVerified(file, "eliminar")
                 }
             }
         }
@@ -1766,7 +1939,7 @@ class FileService(
                 !destInVault &&
                     !archiveItem.inVault &&
                     !archiveItem.isDecoy &&
-                    !dir.canonicalPath.startsWith(storageRoot.canonicalPath) &&
+                    !StoragePermissionHelper.isInsideAppPrivateStorage(context, dir) &&
                     dir.exists()
             }
             val isRealTarget = !destInVault && !archiveItem.isDecoy && (
@@ -1783,6 +1956,8 @@ class FileService(
                     archiveParentRealDir != null -> archiveParentRealDir
                     else -> StoragePermissionHelper.getPrimaryExternalStorageDir()
                 }
+                requireAllFilesAccessForPath(baseRealDir)
+
                 val baseParentId = when (mode) {
                     ArchiveExtractMode.CUSTOM_DESTINATION -> customTargetParentId
                     else -> archiveItem.parentId
@@ -1790,33 +1965,49 @@ class FileService(
 
                 val targetDir: File
                 val targetFolderEntity: FileEntryEntity?
+                var createdSubfolder = false
                 if (mode == ArchiveExtractMode.SUBFOLDER) {
                     val folderName = ArchiveService.stripArchiveExtension(archiveItem.name)
                     targetDir = File(baseRealDir, folderName)
-                    if (!targetDir.exists() && !targetDir.mkdirs()) {
-                        error("No se pudo crear la carpeta: ${targetDir.absolutePath}")
+                    if (!targetDir.exists()) {
+                        if (!targetDir.mkdirs()) {
+                            throw IOException("No se pudo crear la carpeta: ${targetDir.absolutePath}")
+                        }
+                        createdSubfolder = true
                     }
-                    val folderEntry = fileToEntity(targetDir, parentId = baseParentId, existing = fileDao.getById(realEntryId(targetDir)))
-                    fileDao.upsert(folderEntry)
-                    targetFolderEntity = folderEntry
+                    targetFolderEntity = fileToEntity(targetDir, parentId = baseParentId, existing = fileDao.getById(realEntryId(targetDir)))
                 } else {
                     targetDir = baseRealDir
                     if (!targetDir.exists() && !targetDir.mkdirs()) {
-                        error("No se pudo acceder a la carpeta de destino: ${targetDir.absolutePath}")
+                        throw IOException("No se pudo acceder a la carpeta de destino: ${targetDir.absolutePath}")
                     }
                     targetFolderEntity = baseParentId?.let { fileDao.getById(it) }
                 }
 
-                val summary = ArchiveService.extractArchiveToDirectory(
-                    file = archiveFile,
-                    destDir = targetDir,
-                    archiveName = archiveItem.name,
-                    selectedPaths = selectedPaths,
-                    password = password,
-                    onProgress = onProgress
-                ).getOrThrow()
+                val summary = try {
+                    ArchiveService.extractArchiveToDirectory(
+                        file = archiveFile,
+                        destDir = targetDir,
+                        archiveName = archiveItem.name,
+                        selectedPaths = selectedPaths,
+                        password = password,
+                        onProgress = onProgress
+                    ).getOrThrow()
+                } catch (t: Throwable) {
+                    if (createdSubfolder && targetDir.exists() && targetDir.listFiles().isNullOrEmpty()) {
+                        runCatching { targetDir.delete() }
+                    }
+                    if (t is CancellationException) throw t
+                    throw t
+                }
 
-                // Sync real destination directory into Room so extracted items appear immediately
+                if (mode == ArchiveExtractMode.SUBFOLDER && targetFolderEntity != null) {
+                    fileDao.upsert(targetFolderEntity)
+                }
+
+                scanPaths(summary.extractedPaths + targetDir.absolutePath)
+
+                // Sync real destination directory directly from disk so extracted items appear immediately
                 if (targetFolderEntity != null && targetFolderEntity.id.startsWith("real_")) {
                     syncRealDirectory(targetFolderEntity)
                 } else if (baseParentId == null) {
@@ -1942,6 +2133,9 @@ class FileService(
             } finally {
                 tempExtractDir.deleteRecursively()
             }
+        }.also { result ->
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
         }
     }
 
@@ -2211,7 +2405,11 @@ class FileService(
             id = id,
             name = name,
             isFolder = isDir,
-            parentId = existing?.parentId ?: parentId,
+            parentId = if (existing != null && !existing.inTrash && !existing.inVault) {
+                parentId ?: existing.parentId
+            } else {
+                existing?.parentId ?: parentId
+            },
             inVault = existing?.inVault ?: false,
             inTrash = existing?.inTrash ?: false,
             originalParentId = existing?.originalParentId,

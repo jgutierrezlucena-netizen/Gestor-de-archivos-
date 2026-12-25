@@ -230,6 +230,13 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         }
     }
 
+    // Automatically open All Files Access settings when a real-storage operation requires it
+    LaunchedEffect(uiState.openAllFilesAccessEvent) {
+        if (uiState.openAllFilesAccessEvent > 0) {
+            requestAllFilesAccess()
+        }
+    }
+
     // Auto-lock observer on minimize + automatic all-files access re-check on ON_RESUME
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, uiState.isInitialized) {
@@ -900,6 +907,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                 viewModel.closeArchiveExplorer()
                 viewModel.selectTab(MainTab.EXPLORAR)
             },
+            onCancelExtraction = { viewModel.cancelExtraction() },
             onDismiss = { viewModel.closeArchiveExplorer() }
         )
     }
@@ -909,7 +917,8 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     if (directProgress != null && !uiState.showArchiveModal) {
         ExtractionProgressDialog(
             label = uiState.archiveProgressLabel ?: "Extrayendo archivos...",
-            progress = directProgress
+            progress = directProgress,
+            onCancel = { viewModel.cancelExtraction() }
         )
     }
 

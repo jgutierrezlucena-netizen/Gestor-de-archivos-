@@ -11,6 +11,10 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import java.io.File
 
+class AllFilesAccessRequiredException(
+    message: String = "Se requiere Acceso a todos los archivos"
+) : SecurityException(message)
+
 object StoragePermissionHelper {
 
     fun isAndroid11OrAbove(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -28,6 +32,25 @@ object StoragePermissionHelper {
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             ) == PackageManager.PERMISSION_GRANTED
             readGranted && writeGranted
+        }
+    }
+
+    fun isInsideAppPrivateStorage(context: Context, file: File): Boolean {
+        return try {
+            val targetCanonical = file.canonicalPath
+            val privateRoots = listOfNotNull(
+                context.filesDir,
+                context.cacheDir,
+                context.externalCacheDir,
+                context.getExternalFilesDir(null)
+            ).mapNotNull { root ->
+                runCatching { root.canonicalPath }.getOrNull()
+            }
+            privateRoots.any { root ->
+                targetCanonical == root || targetCanonical.startsWith(root + File.separator)
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
