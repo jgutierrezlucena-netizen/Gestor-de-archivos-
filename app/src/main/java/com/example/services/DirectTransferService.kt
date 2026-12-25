@@ -192,6 +192,7 @@ class DirectTransferService(
 
         transferJob = scope.launch(Dispatchers.IO) {
             var socket: Socket? = null
+            val wakeLock = AppNotificationHelper.acquireTemporaryWakeLock(context, "DirectSend")
             try {
                 socket = Socket().apply {
                     connect(java.net.InetSocketAddress(peer.host, peer.port), 10_000)
@@ -258,6 +259,13 @@ class DirectTransferService(
                         statusText = summary
                     )
                 }
+                AppNotificationHelper.vibrateShort(context)
+                AppNotificationHelper.postCompletionNotification(
+                    context = context,
+                    notificationId = 2001,
+                    title = "Envío completado",
+                    body = summary
+                )
             } catch (ce: CancellationException) {
                 _state.update {
                     it.copy(
@@ -280,6 +288,7 @@ class DirectTransferService(
             } finally {
                 activeTransferSocket = null
                 runCatching { socket?.close() }
+                AppNotificationHelper.releaseWakeLock(wakeLock)
             }
         }
     }
@@ -343,6 +352,7 @@ class DirectTransferService(
 
     private fun handleIncomingClient(client: Socket) {
         activeTransferSocket = client
+        val wakeLock = AppNotificationHelper.acquireTemporaryWakeLock(context, "DirectReceive")
         try {
             client.soTimeout = 30_000
             val inp = DataInputStream(BufferedInputStream(client.getInputStream(), BUFFER_SIZE))
@@ -430,6 +440,13 @@ class DirectTransferService(
                     statusText = msg
                 )
             }
+            AppNotificationHelper.vibrateShort(context)
+            AppNotificationHelper.postCompletionNotification(
+                context = context,
+                notificationId = 2002,
+                title = "Archivos recibidos",
+                body = msg
+            )
             onFilesReceived(savedFiles, senderName)
         } catch (e: Exception) {
             val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
@@ -444,6 +461,7 @@ class DirectTransferService(
         } finally {
             activeTransferSocket = null
             runCatching { client.close() }
+            AppNotificationHelper.releaseWakeLock(wakeLock)
         }
     }
 

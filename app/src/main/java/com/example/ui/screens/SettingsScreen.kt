@@ -30,13 +30,17 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NoPhotography
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestorePage
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,11 +84,18 @@ fun SettingsScreen(
     biometricAvailable: Boolean,
     hasAllFilesAccess: Boolean = false,
     canInstallApks: Boolean = false,
+    hasNotificationsPermission: Boolean = false,
+    hasNearbyDevicesPermission: Boolean = false,
+    hasLocationPermission: Boolean = false,
     updateInfo: UpdateReleaseInfo?,
     updateError: String? = null,
     isCheckingUpdate: Boolean,
     onRequestAllFilesAccess: () -> Unit = {},
     onRequestInstallApks: () -> Unit = {},
+    onRequestNotifications: () -> Unit = {},
+    onRequestNearbyDevices: () -> Unit = {},
+    onRequestLocation: () -> Unit = {},
+    onOpenAppDetailsSettings: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectAccentPalette: (AccentPalette) -> Unit,
     onToggleLockEnabled: (Boolean) -> Unit,
@@ -349,14 +361,72 @@ fun SettingsScreen(
                     )
                 }
 
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Notificaciones",
+                    subtitle = if (hasNotificationsPermission) {
+                        "Activo: te avisaremos al completar extracciones y envíos directos"
+                    } else {
+                        "Permite recibir avisos al terminar de extraer archivos o transferir por Radar"
+                    },
+                    granted = hasNotificationsPermission,
+                    buttonLabel = if (hasNotificationsPermission) "Notificaciones activas" else "Permitir notificaciones",
+                    icon = Icons.Default.Notifications,
+                    testTag = "settings_notifications_permission_button",
+                    onClick = if (hasNotificationsPermission) onOpenAppDetailsSettings else onRequestNotifications
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Dispositivos cercanos",
+                    subtitle = if (hasNearbyDevicesPermission) {
+                        "Activo: listo para detectar dispositivos en Radar de envío directo"
+                    } else {
+                        "Mejora la detección Wi-Fi y Bluetooth para envíos directos sin Internet"
+                    },
+                    granted = hasNearbyDevicesPermission,
+                    buttonLabel = if (hasNearbyDevicesPermission) "Administrar en Ajustes" else "Permitir dispositivos cercanos",
+                    icon = Icons.Default.WifiTethering,
+                    testTag = "settings_nearby_permission_button",
+                    onClick = if (hasNearbyDevicesPermission) onOpenAppDetailsSettings else onRequestNearbyDevices
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Ubicación aproximada (Radar Wi-Fi)",
+                    subtitle = if (hasLocationPermission) {
+                        "Activo: mejora la detección de red local en versiones anteriores de Android"
+                    } else {
+                        "Opcional: usada solo en primer plano para buscar dispositivos cercanos en Wi-Fi"
+                    },
+                    granted = hasLocationPermission,
+                    buttonLabel = if (hasLocationPermission) "Administrar en Ajustes" else "Permitir ubicación aproximada",
+                    icon = Icons.Default.LocationOn,
+                    testTag = "settings_location_permission_button",
+                    onClick = if (hasLocationPermission) onOpenAppDetailsSettings else onRequestLocation
+                )
+
                 Spacer(modifier = Modifier.height(12.dp))
+                TextButton(
+                    onClick = onOpenAppDetailsSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_open_app_details_button")
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Abrir información de la app en Android")
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Nota: Los permisos que ves en «Todos los permisos» de Android (red, Wi-Fi o biometría) ya están activos automáticamente. Su diálogo con el botón «Aceptar» es solo informativo y no cambia ningún permiso.",
+                        text = "Ya incluidos automáticamente: red/Wi-Fi, vibración, mantener activo durante transferencias, biometría y establecer fondos de pantalla. Por seguridad y privacidad no solicitamos permisos innecesarios (como Teléfono, Contactos, Cámara ni ID de publicidad).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp)
@@ -878,3 +948,74 @@ private fun ChangeCredentialDialog(
         }
     )
 }
+
+@Composable
+private fun PermissionActionBlock(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    buttonLabel: String,
+    icon: ImageVector,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            if (granted) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Emerald500.copy(alpha = 0.16f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = Emerald500,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Activo",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Emerald500
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag(testTag)
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(buttonLabel)
+        }
+    }
+}
+

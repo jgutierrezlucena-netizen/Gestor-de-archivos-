@@ -1922,6 +1922,8 @@ class FileService(
         onProgress: (Float) -> Unit = {}
     ): Result<ExtractArchiveResult> = withContext(Dispatchers.IO) {
         runCatching {
+            val wakeLock = AppNotificationHelper.acquireTemporaryWakeLock(context, "ArchiveExtract")
+            try {
             val archiveItem = fileDao.getById(entryId) ?: error("Archivo comprimido no encontrado")
             val diskPath = archiveItem.diskPath ?: error("Archivo sin contenido en disco")
             val archiveFile = File(diskPath)
@@ -2133,6 +2135,16 @@ class FileService(
             } finally {
                 tempExtractDir.deleteRecursively()
             }
+            } finally {
+                AppNotificationHelper.releaseWakeLock(wakeLock)
+            }
+        }.onSuccess { extractRes ->
+            AppNotificationHelper.postCompletionNotification(
+                context = context,
+                notificationId = 2003,
+                title = "Extracción completada",
+                body = "${extractRes.extractedCount} archivo(s) en ${extractRes.destinationPath}"
+            )
         }.also { result ->
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err

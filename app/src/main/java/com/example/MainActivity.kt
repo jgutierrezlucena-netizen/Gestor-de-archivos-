@@ -226,15 +226,73 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     var canInstallApks by remember {
         mutableStateOf(StoragePermissionHelper.hasInstallPackagesPermission(context))
     }
+    var hasNotificationsPerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasNotificationsPermission(context))
+    }
+    var hasNearbyDevicesPerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasNearbyDevicesPermission(context))
+    }
+    var hasLocationPerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasLocationPermission(context))
+    }
+
+    val refreshAllPermissionStates: () -> Unit = {
+        canInstallApks = StoragePermissionHelper.hasInstallPackagesPermission(context)
+        hasNotificationsPerm = StoragePermissionHelper.hasNotificationsPermission(context)
+        hasNearbyDevicesPerm = StoragePermissionHelper.hasNearbyDevicesPermission(context)
+        hasLocationPerm = StoragePermissionHelper.hasLocationPermission(context)
+        if (uiState.isInitialized) {
+            viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
+        }
+    }
+
+    val notificationsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        hasNotificationsPerm = StoragePermissionHelper.hasNotificationsPermission(context)
+    }
+
+    val nearbyDevicesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasNearbyDevicesPerm = StoragePermissionHelper.hasNearbyDevicesPermission(context)
+    }
+
+    val locationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasLocationPerm = StoragePermissionHelper.hasLocationPermission(context)
+    }
+
     val requestInstallApks: () -> Unit = {
         StoragePermissionHelper.openInstallPackagesSettings(context)
+    }
+
+    val requestNotifications: () -> Unit = {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            notificationsLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            StoragePermissionHelper.openAppDetailsSettings(context)
+        }
+    }
+
+    val requestNearbyDevices: () -> Unit = {
+        val perms = StoragePermissionHelper.nearbyDevicesPermissions()
+        if (perms.isNotEmpty()) {
+            nearbyDevicesLauncher.launch(perms)
+        } else {
+            StoragePermissionHelper.openAppDetailsSettings(context)
+        }
+    }
+
+    val requestLocation: () -> Unit = {
+        locationLauncher.launch(StoragePermissionHelper.locationPermissions())
     }
 
     // Check real storage access once initialization finishes
     LaunchedEffect(uiState.isInitialized) {
         if (uiState.isInitialized) {
-            viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
-            canInstallApks = StoragePermissionHelper.hasInstallPackagesPermission(context)
+            refreshAllPermissionStates()
         }
     }
 
@@ -251,12 +309,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
-                Lifecycle.Event.ON_RESUME -> {
-                    canInstallApks = StoragePermissionHelper.hasInstallPackagesPermission(context)
-                    if (uiState.isInitialized) {
-                        viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
-                    }
-                }
+                Lifecycle.Event.ON_RESUME -> refreshAllPermissionStates()
                 else -> Unit
             }
         }
@@ -772,11 +825,18 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     biometricAvailable = viewModel.isBiometricAvailable,
                                     hasAllFilesAccess = uiState.hasAllFilesAccess,
                                     canInstallApks = canInstallApks,
+                                    hasNotificationsPermission = hasNotificationsPerm,
+                                    hasNearbyDevicesPermission = hasNearbyDevicesPerm,
+                                    hasLocationPermission = hasLocationPerm,
                                     updateInfo = uiState.updateInfo,
                                     updateError = uiState.updateError,
                                     isCheckingUpdate = uiState.isCheckingUpdate,
                                     onRequestAllFilesAccess = requestAllFilesAccess,
                                     onRequestInstallApks = requestInstallApks,
+                                    onRequestNotifications = requestNotifications,
+                                    onRequestNearbyDevices = requestNearbyDevices,
+                                    onRequestLocation = requestLocation,
+                                    onOpenAppDetailsSettings = { StoragePermissionHelper.openAppDetailsSettings(context) },
                                     onToggleDarkTheme = { viewModel.setDarkThemeEnabled(it) },
                                     onSelectAccentPalette = { viewModel.setAccentPalette(it) },
                                     onToggleLockEnabled = { viewModel.setLockEnabled(it) },

@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import android.app.WallpaperManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.net.Uri
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +63,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +84,10 @@ import com.example.data.model.FileEntryEntity
 import com.example.services.ArchiveService
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.util.formatFileSize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.zip.ZipInputStream
 
@@ -173,14 +180,56 @@ fun FilePreviewModal(
                         )
                     }
                     mime.startsWith("image/") -> {
-                        AsyncImage(
-                            model = diskFile,
-                            contentDescription = entry.name,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(16.dp))
-                        )
+                        val context = LocalContext.current
+                        val scope = rememberCoroutineScope()
+                        var applyingWallpaper by remember { mutableStateOf(false) }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AsyncImage(
+                                model = diskFile,
+                                contentDescription = entry.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = 58.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                            )
+                            Button(
+                                onClick = {
+                                    if (applyingWallpaper) return@Button
+                                    applyingWallpaper = true
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val bmp = BitmapFactory.decodeFile(diskFile.absolutePath)
+                                                    ?: error("No se pudo decodificar la imagen")
+                                                WallpaperManager.getInstance(context).setBitmap(bmp)
+                                                bmp.recycle()
+                                                true
+                                            }.getOrDefault(false)
+                                        }
+                                        applyingWallpaper = false
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "Fondo de pantalla actualizado" else "No se pudo establecer el fondo de pantalla",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                enabled = !applyingWallpaper,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .height(48.dp)
+                                    .testTag("preview_set_wallpaper_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Wallpaper,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (applyingWallpaper) "Aplicando..." else "Fondo de pantalla")
+                            }
+                        }
                     }
                     mime.startsWith("video/") -> {
                         VideoPreviewPlayer(file = diskFile)
