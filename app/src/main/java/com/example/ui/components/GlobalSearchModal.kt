@@ -251,12 +251,22 @@ fun GlobalSearchModal(
                                             .background(tint.copy(alpha = 0.14f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = if (entry.isLocked) Icons.Default.Lock else icon,
-                                            contentDescription = null,
-                                            tint = tint,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        if (!entry.isFolder && !entry.isLocked && isApkFilename(entry.name) && entry.diskPath != null) {
+                                            ApkIconOrFallback(
+                                                diskPath = entry.diskPath,
+                                                contentDescription = entry.name,
+                                                fallbackTint = tint,
+                                                iconSize = 36.dp,
+                                                cornerRadius = 8.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (entry.isLocked) Icons.Default.Lock else icon,
+                                                contentDescription = null,
+                                                tint = tint,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {

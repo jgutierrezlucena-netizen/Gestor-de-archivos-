@@ -249,6 +249,22 @@ fun ExplorerCompactGridTile(
                         )
                     }
                 }
+                !entry.isFolder && !entry.inTrash && isApkFilename(entry.name) && entry.diskPath != null -> {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ApkIconOrFallback(
+                            diskPath = entry.diskPath,
+                            contentDescription = entry.name,
+                            fallbackTint = fileTint,
+                            iconSize = 48.dp,
+                            cornerRadius = 12.dp
+                        )
+                    }
+                }
                 else -> {
                     Box(
                         modifier = Modifier
@@ -307,8 +323,8 @@ fun ExplorerCompactGridTile(
         Text(
             text = entry.name,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 11.5.sp,
-                lineHeight = 14.sp,
+                fontSize = 11.sp,
+                lineHeight = 13.5.sp,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
             ),
             color = MaterialTheme.colorScheme.onSurface,

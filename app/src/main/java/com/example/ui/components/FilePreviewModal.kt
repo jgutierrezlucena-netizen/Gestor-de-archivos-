@@ -210,21 +210,50 @@ fun FilePreviewModal(
                     else -> {
                         val context = LocalContext.current
                         val isApk = lowerName.endsWith(".apk")
+                        val apkMeta = rememberApkMetadata(diskPath = diskFile.absolutePath, enabled = isApk)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(horizontal = 24.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isApk) Icons.Default.Unarchive else Icons.Default.InsertDriveFile,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(64.dp)
-                            )
+                            if (isApk) {
+                                ApkIconOrFallback(
+                                    diskPath = diskFile.absolutePath,
+                                    contentDescription = apkMeta?.appLabel ?: entry.name,
+                                    fallbackTint = MaterialTheme.colorScheme.primary,
+                                    iconSize = 84.dp,
+                                    cornerRadius = 18.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.InsertDriveFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(64.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = if (isApk) "Aplicación Android (APK)" else "Vista previa no disponible",
+                                text = when {
+                                    isApk && !apkMeta?.appLabel.isNullOrBlank() -> apkMeta!!.appLabel!!
+                                    isApk -> "Aplicación Android (APK)"
+                                    else -> "Vista previa no disponible"
+                                },
                                 style = MaterialTheme.typography.titleMedium
                             )
+                            if (isApk && (!apkMeta?.versionName.isNullOrBlank() || !apkMeta?.packageName.isNullOrBlank())) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = buildString {
+                                        if (!apkMeta?.versionName.isNullOrBlank()) append("v${apkMeta!!.versionName}")
+                                        if (!apkMeta?.packageName.isNullOrBlank()) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(apkMeta!!.packageName)
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = if (isApk) "Pulsa Instalar para ejecutar el APK en tu dispositivo." else "Puedes abrir este archivo con una aplicación compatible o compartirlo.",

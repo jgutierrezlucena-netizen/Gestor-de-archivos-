@@ -223,10 +223,18 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         }
     }
 
+    var canInstallApks by remember {
+        mutableStateOf(StoragePermissionHelper.hasInstallPackagesPermission(context))
+    }
+    val requestInstallApks: () -> Unit = {
+        StoragePermissionHelper.openInstallPackagesSettings(context)
+    }
+
     // Check real storage access once initialization finishes
     LaunchedEffect(uiState.isInitialized) {
         if (uiState.isInitialized) {
             viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
+            canInstallApks = StoragePermissionHelper.hasInstallPackagesPermission(context)
         }
     }
 
@@ -237,13 +245,14 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         }
     }
 
-    // Auto-lock observer on minimize + automatic all-files access re-check on ON_RESUME
+    // Auto-lock observer on minimize + automatic permission re-check on ON_RESUME
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, uiState.isInitialized) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
                 Lifecycle.Event.ON_RESUME -> {
+                    canInstallApks = StoragePermissionHelper.hasInstallPackagesPermission(context)
                     if (uiState.isInitialized) {
                         viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
                     }
@@ -762,10 +771,12 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     currentVersion = viewModel.currentVersion,
                                     biometricAvailable = viewModel.isBiometricAvailable,
                                     hasAllFilesAccess = uiState.hasAllFilesAccess,
+                                    canInstallApks = canInstallApks,
                                     updateInfo = uiState.updateInfo,
                                     updateError = uiState.updateError,
                                     isCheckingUpdate = uiState.isCheckingUpdate,
                                     onRequestAllFilesAccess = requestAllFilesAccess,
+                                    onRequestInstallApks = requestInstallApks,
                                     onToggleDarkTheme = { viewModel.setDarkThemeEnabled(it) },
                                     onSelectAccentPalette = { viewModel.setAccentPalette(it) },
                                     onToggleLockEnabled = { viewModel.setLockEnabled(it) },

@@ -78,10 +78,12 @@ fun SettingsScreen(
     currentVersion: String,
     biometricAvailable: Boolean,
     hasAllFilesAccess: Boolean = false,
+    canInstallApks: Boolean = false,
     updateInfo: UpdateReleaseInfo?,
     updateError: String? = null,
     isCheckingUpdate: Boolean,
     onRequestAllFilesAccess: () -> Unit = {},
+    onRequestInstallApks: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectAccentPalette: (AccentPalette) -> Unit,
     onToggleLockEnabled: (Boolean) -> Unit,
@@ -279,6 +281,85 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         if (hasAllFilesAccess) "Administrar acceso en Ajustes" else "Conceder acceso a todos los archivos"
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Instalar apps desconocidas (APK)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (canInstallApks) {
+                                "Concedido: puedes instalar archivos APK directamente desde MiGestor"
+                            } else {
+                                "Necesario para instalar archivos .apk y actualizaciones sin desinstalar"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (canInstallApks) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Emerald500.copy(alpha = 0.16f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Emerald500,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Activo",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Emerald500
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onRequestInstallApks,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_install_apks_permission_button")
+                ) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (canInstallApks) "Administrar instalación de APKs" else "Permitir instalar APKs"
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Nota: Los permisos que ves en «Todos los permisos» de Android (red, Wi-Fi o biometría) ya están activos automáticamente. Su diálogo con el botón «Aceptar» es solo informativo y no cambia ningún permiso.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
             }

@@ -169,12 +169,22 @@ fun FileEntryListRow(
                 ) {
                     val showThumbnail = !entry.isFolder && !entry.inTrash &&
                         entry.mimeType.startsWith("image/") && entry.diskPath != null
+                    val showApkIcon = !entry.isFolder && !entry.inTrash &&
+                        isApkFilename(entry.name) && entry.diskPath != null
                     if (showThumbnail) {
                         AsyncImage(
                             model = File(entry.diskPath!!),
                             contentDescription = entry.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.size(48.dp)
+                        )
+                    } else if (showApkIcon) {
+                        ApkIconOrFallback(
+                            diskPath = entry.diskPath,
+                            contentDescription = entry.name,
+                            fallbackTint = tint,
+                            iconSize = 44.dp,
+                            cornerRadius = 10.dp
                         )
                     } else {
                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
@@ -362,12 +372,22 @@ fun FileEntryGridCard(
                     ) {
                         val showThumbnail = !entry.isFolder && !entry.inTrash &&
                             entry.mimeType.startsWith("image/") && entry.diskPath != null
+                        val showApkIcon = !entry.isFolder && !entry.inTrash &&
+                            isApkFilename(entry.name) && entry.diskPath != null
                         if (showThumbnail) {
                             AsyncImage(
                                 model = File(entry.diskPath!!),
                                 contentDescription = entry.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(44.dp)
+                            )
+                        } else if (showApkIcon) {
+                            ApkIconOrFallback(
+                                diskPath = entry.diskPath,
+                                contentDescription = entry.name,
+                                fallbackTint = tint,
+                                iconSize = 42.dp,
+                                cornerRadius = 10.dp
                             )
                         } else {
                             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))

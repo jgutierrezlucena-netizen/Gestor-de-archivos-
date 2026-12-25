@@ -69,8 +69,10 @@ import coil.compose.AsyncImage
 import com.example.data.model.FileCategory
 import com.example.data.model.FileEntryEntity
 import com.example.services.StorageStats
+import com.example.ui.components.ApkIconOrFallback
 import com.example.ui.components.StoragePermissionBanner
 import com.example.ui.components.fileIconAndColor
+import com.example.ui.components.isApkFilename
 import com.example.ui.theme.CategoryBlue
 import com.example.ui.theme.CategoryCoral
 import com.example.ui.theme.CategoryPurple
@@ -665,12 +667,22 @@ private fun RecentSquareThumbnail(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier.padding(6.dp)
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = file.name,
-                        tint = tint,
-                        modifier = Modifier.size(26.dp)
-                    )
+                    if (isApkFilename(file.name) && file.diskPath != null) {
+                        ApkIconOrFallback(
+                            diskPath = file.diskPath,
+                            contentDescription = file.name,
+                            fallbackTint = tint,
+                            iconSize = 32.dp,
+                            cornerRadius = 8.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = file.name,
+                            tint = tint,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = file.name,
