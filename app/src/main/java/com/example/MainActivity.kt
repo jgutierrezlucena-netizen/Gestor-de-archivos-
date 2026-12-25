@@ -550,6 +550,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                 selectedStorageSource = uiState.selectedStorageSource,
                 onSelectTab = { viewModel.selectTab(it) },
                 onOpenArchiveExplorer = { viewModel.openArchiveExplorer(null) },
+                onOpenReceiveClick = {
+                    viewModel.openDirectRadar(files = emptyList(), mode = DirectRadarMode.RECEIVE)
+                },
                 onOpenCleanup = { viewModel.openCleanupDialog() },
                 onToggleDarkTheme = { viewModel.setDarkThemeEnabled(it) },
                 onSelectStorageSource = { viewModel.selectStorageSource(it) },
@@ -604,6 +607,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                             onImportFilesClick = {
                                 importIntoVaultTarget = inVaultContext
                                 documentPickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            onOpenReceiveClick = {
+                                viewModel.openDirectRadar(files = emptyList(), mode = DirectRadarMode.RECEIVE)
                             },
                             onSortChange = { viewModel.setSort(it) },
                             onToggleViewMode = { viewModel.toggleViewMode() }
@@ -666,6 +672,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onOpenArchiveExplorerClick = { viewModel.openArchiveExplorer(null) },
                                     onOpenSenderClick = {
                                         viewModel.openDirectRadar(files = emptyList(), mode = DirectRadarMode.SEND)
+                                    },
+                                    onOpenReceiverClick = {
+                                        viewModel.openDirectRadar(files = emptyList(), mode = DirectRadarMode.RECEIVE)
                                     },
                                     onOpenTextEditorClick = { viewModel.openNewTextEditor(inVault = false) },
                                     onOpenNetworkClick = { viewModel.openNetworkModal() },
@@ -1101,6 +1110,10 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
             onOpenWifiTransfer = {
                 viewModel.closeNetworkModal()
                 viewModel.openWifiTransferDialog()
+            },
+            onOpenReceiveDirect = {
+                viewModel.closeNetworkModal()
+                viewModel.openDirectRadar(files = emptyList(), mode = DirectRadarMode.RECEIVE)
             },
             onSelectStorageSource = { source ->
                 viewModel.selectStorageSource(source)

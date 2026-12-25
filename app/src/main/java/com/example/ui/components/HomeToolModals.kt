@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Lan
@@ -177,6 +178,7 @@ fun NetworkToolModal(
     wifiState: WifiServerState,
     externalStorages: List<ExternalStorageStatus>,
     onOpenWifiTransfer: () -> Unit,
+    onOpenReceiveDirect: () -> Unit = {},
     onSelectStorageSource: (StorageSource) -> Unit,
     onToggleSimulateStorage: (StorageSource) -> Unit,
     onDismiss: () -> Unit
@@ -247,6 +249,43 @@ fun NetworkToolModal(
                             modifier = Modifier.height(48.dp)
                         ) {
                             Text("Abrir")
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Recibir archivo (Radar)", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "Recibe sin seleccionar archivos",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { onDismiss(); onOpenReceiveDirect() },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("network_receive_direct_button")
+                        ) {
+                            Text("Recibir")
                         }
                     }
                 }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
@@ -92,6 +93,7 @@ fun MiGestorBlueTopBar(
     onNewTextFileClick: () -> Unit,
     onImportPhotosClick: () -> Unit,
     onImportFilesClick: () -> Unit,
+    onOpenReceiveClick: () -> Unit = {},
     onSortChange: (SortField) -> Unit,
     onToggleViewMode: () -> Unit
 ) {
@@ -262,6 +264,12 @@ fun MiGestorBlueTopBar(
                         text = { Text("Importar archivos") },
                         onClick = { overflowExpanded = false; onImportFilesClick() }
                     )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                        text = { Text("Recibir archivo (Radar)") },
+                        onClick = { overflowExpanded = false; onOpenReceiveClick() },
+                        modifier = Modifier.testTag("topbar_receive_menu_item")
+                    )
                     HorizontalDivider()
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
@@ -305,6 +313,7 @@ fun MiGestorDrawerSheet(
     selectedStorageSource: StorageSource,
     onSelectTab: (MainTab) -> Unit,
     onOpenArchiveExplorer: () -> Unit,
+    onOpenReceiveClick: () -> Unit = {},
     onOpenCleanup: () -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectStorageSource: (StorageSource) -> Unit,
@@ -386,6 +395,16 @@ fun MiGestorDrawerSheet(
                 icon = { Icon(Icons.Default.Folder, contentDescription = null) },
                 colors = navColors,
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+            )
+            NavigationDrawerItem(
+                label = { Text("Recibir archivo (Radar)") },
+                selected = false,
+                onClick = { onCloseDrawer(); onOpenReceiveClick() },
+                icon = { Icon(Icons.Default.Download, contentDescription = null) },
+                colors = navColors,
+                modifier = Modifier
+                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                    .testTag("drawer_receive_item")
             )
             NavigationDrawerItem(
                 label = { Text("Comprimido (ZIP/RAR/7Z/TAR)") },
