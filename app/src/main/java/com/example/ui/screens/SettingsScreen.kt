@@ -31,8 +31,13 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NoPhotography
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PermContactCalendar
+import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestorePage
 import androidx.compose.material.icons.filled.Settings
@@ -87,6 +92,11 @@ fun SettingsScreen(
     hasNotificationsPermission: Boolean = false,
     hasNearbyDevicesPermission: Boolean = false,
     hasLocationPermission: Boolean = false,
+    hasPhotosVideosPermission: Boolean = false,
+    hasAudioPermission: Boolean = false,
+    hasCameraPermission: Boolean = false,
+    hasContactsPermission: Boolean = false,
+    hasPhonePermission: Boolean = false,
     updateInfo: UpdateReleaseInfo?,
     updateError: String? = null,
     isCheckingUpdate: Boolean,
@@ -95,6 +105,12 @@ fun SettingsScreen(
     onRequestNotifications: () -> Unit = {},
     onRequestNearbyDevices: () -> Unit = {},
     onRequestLocation: () -> Unit = {},
+    onRequestPhotosVideos: () -> Unit = {},
+    onRequestAudio: () -> Unit = {},
+    onRequestCamera: () -> Unit = {},
+    onRequestContacts: () -> Unit = {},
+    onRequestPhone: () -> Unit = {},
+    onRequestAllMissingRuntime: () -> Unit = {},
     onOpenAppDetailsSettings: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectAccentPalette: (AccentPalette) -> Unit,
@@ -406,7 +422,100 @@ fun SettingsScreen(
                     onClick = if (hasLocationPermission) onOpenAppDetailsSettings else onRequestLocation
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Fotos y videos",
+                    subtitle = if (hasPhotosVideosPermission) {
+                        "Activo: acceso multimedia habilitado"
+                    } else {
+                        "Permite acceder a imágenes y videos desde el almacenamiento compartido"
+                    },
+                    granted = hasPhotosVideosPermission,
+                    buttonLabel = if (hasPhotosVideosPermission) "Administrar en Ajustes" else "Permitir fotos y videos",
+                    icon = Icons.Default.PermMedia,
+                    testTag = "settings_photos_videos_permission_button",
+                    onClick = if (hasPhotosVideosPermission) onOpenAppDetailsSettings else onRequestPhotosVideos
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Música y audios",
+                    subtitle = if (hasAudioPermission) {
+                        "Activo: acceso a archivos de audio habilitado"
+                    } else {
+                        "Permite acceder a música, grabaciones y audios del dispositivo"
+                    },
+                    granted = hasAudioPermission,
+                    buttonLabel = if (hasAudioPermission) "Administrar en Ajustes" else "Permitir música y audios",
+                    icon = Icons.Default.MusicNote,
+                    testTag = "settings_audio_permission_button",
+                    onClick = if (hasAudioPermission) onOpenAppDetailsSettings else onRequestAudio
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Cámara",
+                    subtitle = if (hasCameraPermission) {
+                        "Activo: cámara autorizada en Android"
+                    } else {
+                        "Habilita el permiso de cámara en la configuración de la app"
+                    },
+                    granted = hasCameraPermission,
+                    buttonLabel = if (hasCameraPermission) "Administrar en Ajustes" else "Permitir cámara",
+                    icon = Icons.Default.PhotoCamera,
+                    testTag = "settings_camera_permission_button",
+                    onClick = if (hasCameraPermission) onOpenAppDetailsSettings else onRequestCamera
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Contactos",
+                    subtitle = if (hasContactsPermission) {
+                        "Activo: permiso de contactos autorizado en Android"
+                    } else {
+                        "Habilita el permiso de contactos en la configuración de la app"
+                    },
+                    granted = hasContactsPermission,
+                    buttonLabel = if (hasContactsPermission) "Administrar en Ajustes" else "Permitir contactos",
+                    icon = Icons.Default.PermContactCalendar,
+                    testTag = "settings_contacts_permission_button",
+                    onClick = if (hasContactsPermission) onOpenAppDetailsSettings else onRequestContacts
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                PermissionActionBlock(
+                    title = "Teléfono",
+                    subtitle = if (hasPhonePermission) {
+                        "Activo: permiso de teléfono autorizado en Android"
+                    } else {
+                        "Habilita el permiso de estado del teléfono en Android"
+                    },
+                    granted = hasPhonePermission,
+                    buttonLabel = if (hasPhonePermission) "Administrar en Ajustes" else "Permitir teléfono",
+                    icon = Icons.Default.Phone,
+                    testTag = "settings_phone_permission_button",
+                    onClick = if (hasPhonePermission) onOpenAppDetailsSettings else onRequestPhone
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                val anyRuntimeMissing = !hasNotificationsPermission || !hasNearbyDevicesPermission ||
+                    !hasLocationPermission || !hasPhotosVideosPermission || !hasAudioPermission ||
+                    !hasCameraPermission || !hasContactsPermission || !hasPhonePermission
+                if (anyRuntimeMissing) {
+                    Button(
+                        onClick = onRequestAllMissingRuntime,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_request_all_permissions_button")
+                    ) {
+                        Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Solicitar todos los permisos pendientes")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
                 TextButton(
                     onClick = onOpenAppDetailsSettings,
                     modifier = Modifier
@@ -426,7 +535,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Ya incluidos automáticamente: red/Wi-Fi, vibración, mantener activo durante transferencias, biometría y establecer fondos de pantalla. Por seguridad y privacidad no solicitamos permisos innecesarios (como Teléfono, Contactos, Cámara ni ID de publicidad).",
+                        text = "Nota: En Android 11+, «Acceso a todos los archivos» no aparece dentro de «Permisos de la app»; actívalo con el botón principal de arriba. Red/Wi-Fi, vibración, mantener activo, biometría y fondo de pantalla ya están incluidos automáticamente.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp)

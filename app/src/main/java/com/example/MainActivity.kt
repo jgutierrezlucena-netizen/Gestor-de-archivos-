@@ -235,12 +235,32 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     var hasLocationPerm by remember {
         mutableStateOf(StoragePermissionHelper.hasLocationPermission(context))
     }
+    var hasPhotosVideosPerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasPhotosAndVideosPermission(context))
+    }
+    var hasAudioPerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasAudioPermission(context))
+    }
+    var hasCameraPerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasCameraPermission(context))
+    }
+    var hasContactsPerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasContactsPermission(context))
+    }
+    var hasPhonePerm by remember {
+        mutableStateOf(StoragePermissionHelper.hasPhonePermission(context))
+    }
 
     val refreshAllPermissionStates: () -> Unit = {
         canInstallApks = StoragePermissionHelper.hasInstallPackagesPermission(context)
         hasNotificationsPerm = StoragePermissionHelper.hasNotificationsPermission(context)
         hasNearbyDevicesPerm = StoragePermissionHelper.hasNearbyDevicesPermission(context)
         hasLocationPerm = StoragePermissionHelper.hasLocationPermission(context)
+        hasPhotosVideosPerm = StoragePermissionHelper.hasPhotosAndVideosPermission(context)
+        hasAudioPerm = StoragePermissionHelper.hasAudioPermission(context)
+        hasCameraPerm = StoragePermissionHelper.hasCameraPermission(context)
+        hasContactsPerm = StoragePermissionHelper.hasContactsPermission(context)
+        hasPhonePerm = StoragePermissionHelper.hasPhonePermission(context)
         if (uiState.isInitialized) {
             viewModel.updateAllFilesAccess(StoragePermissionHelper.hasAllFilesAccess(context))
         }
@@ -249,19 +269,13 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     val notificationsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
-        hasNotificationsPerm = StoragePermissionHelper.hasNotificationsPermission(context)
+        refreshAllPermissionStates()
     }
 
-    val nearbyDevicesLauncher = rememberLauncherForActivityResult(
+    val multiPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        hasNearbyDevicesPerm = StoragePermissionHelper.hasNearbyDevicesPermission(context)
-    }
-
-    val locationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        hasLocationPerm = StoragePermissionHelper.hasLocationPermission(context)
+        refreshAllPermissionStates()
     }
 
     val requestInstallApks: () -> Unit = {
@@ -279,14 +293,43 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     val requestNearbyDevices: () -> Unit = {
         val perms = StoragePermissionHelper.nearbyDevicesPermissions()
         if (perms.isNotEmpty()) {
-            nearbyDevicesLauncher.launch(perms)
+            multiPermissionLauncher.launch(perms)
         } else {
             StoragePermissionHelper.openAppDetailsSettings(context)
         }
     }
 
     val requestLocation: () -> Unit = {
-        locationLauncher.launch(StoragePermissionHelper.locationPermissions())
+        multiPermissionLauncher.launch(StoragePermissionHelper.locationPermissions())
+    }
+
+    val requestPhotosVideos: () -> Unit = {
+        multiPermissionLauncher.launch(StoragePermissionHelper.photosAndVideosPermissions())
+    }
+
+    val requestAudio: () -> Unit = {
+        multiPermissionLauncher.launch(StoragePermissionHelper.audioPermissions())
+    }
+
+    val requestCamera: () -> Unit = {
+        multiPermissionLauncher.launch(StoragePermissionHelper.cameraPermissions())
+    }
+
+    val requestContacts: () -> Unit = {
+        multiPermissionLauncher.launch(StoragePermissionHelper.contactsPermissions())
+    }
+
+    val requestPhone: () -> Unit = {
+        multiPermissionLauncher.launch(StoragePermissionHelper.phonePermissions())
+    }
+
+    val requestAllMissingRuntime: () -> Unit = {
+        val missing = StoragePermissionHelper.missingRuntimePermissions(context)
+        if (missing.isNotEmpty()) {
+            multiPermissionLauncher.launch(missing)
+        } else {
+            StoragePermissionHelper.openAppDetailsSettings(context)
+        }
     }
 
     // Check real storage access once initialization finishes
@@ -828,6 +871,11 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     hasNotificationsPermission = hasNotificationsPerm,
                                     hasNearbyDevicesPermission = hasNearbyDevicesPerm,
                                     hasLocationPermission = hasLocationPerm,
+                                    hasPhotosVideosPermission = hasPhotosVideosPerm,
+                                    hasAudioPermission = hasAudioPerm,
+                                    hasCameraPermission = hasCameraPerm,
+                                    hasContactsPermission = hasContactsPerm,
+                                    hasPhonePermission = hasPhonePerm,
                                     updateInfo = uiState.updateInfo,
                                     updateError = uiState.updateError,
                                     isCheckingUpdate = uiState.isCheckingUpdate,
@@ -836,6 +884,12 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onRequestNotifications = requestNotifications,
                                     onRequestNearbyDevices = requestNearbyDevices,
                                     onRequestLocation = requestLocation,
+                                    onRequestPhotosVideos = requestPhotosVideos,
+                                    onRequestAudio = requestAudio,
+                                    onRequestCamera = requestCamera,
+                                    onRequestContacts = requestContacts,
+                                    onRequestPhone = requestPhone,
+                                    onRequestAllMissingRuntime = requestAllMissingRuntime,
                                     onOpenAppDetailsSettings = { StoragePermissionHelper.openAppDetailsSettings(context) },
                                     onToggleDarkTheme = { viewModel.setDarkThemeEnabled(it) },
                                     onSelectAccentPalette = { viewModel.setAccentPalette(it) },
