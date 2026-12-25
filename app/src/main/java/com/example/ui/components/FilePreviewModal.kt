@@ -246,13 +246,14 @@ fun FilePreviewModal(
                                                 return@Button
                                             }
                                         }
-                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", diskFile)
-                                        val mime = if (isApk) "application/vnd.android.package-archive" else entry.mimeType.ifBlank { "*/*" }
-                                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(uri, mime)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", diskFile)
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(apkUri, if (isApk) "application/vnd.android.package-archive" else entry.mimeType.ifBlank { "*/*" })
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            clipData = android.content.ClipData.newRawUri("APK", apkUri)
                                         }
-                                        context.startActivity(viewIntent)
+                                        context.startActivity(intent)
                                     } catch (e: Exception) {
                                         Toast.makeText(context, e.localizedMessage ?: "No se pudo abrir el archivo", Toast.LENGTH_LONG).show()
                                     }
