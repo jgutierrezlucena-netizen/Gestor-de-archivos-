@@ -1,12 +1,16 @@
 package com.example.ui.components
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.widget.MediaController
+import android.widget.Toast
 import android.widget.VideoView
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -204,29 +208,79 @@ fun FilePreviewModal(
                         TextPreviewViewer(text = readText(entry))
                     }
                     else -> {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val context = LocalContext.current
+                        val isApk = lowerName.endsWith(".apk")
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.InsertDriveFile,
+                                imageVector = if (isApk) Icons.Default.Unarchive else Icons.Default.InsertDriveFile,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(64.dp)
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Vista previa no disponible para este formato",
+                                text = if (isApk) "Aplicación Android (APK)" else "Vista previa no disponible",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Puedes enviarlo a otra aplicación para abrirlo con calidad original.",
+                                text = if (isApk) "Pulsa Instalar para ejecutar el APK en tu dispositivo." else "Puedes abrir este archivo con una aplicación compatible o compartirlo.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            Button(onClick = { onShare(entry) }) {
-                                Icon(Icons.Default.Share, contentDescription = null)
+                            Spacer(modifier = Modifier.height(24.dp))
+                            Button(
+                                onClick = {
+                                    try {
+                                        if (isApk && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                            if (!context.packageManager.canRequestPackageInstalls()) {
+                                                val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                                                    data = Uri.parse("package:${context.packageName}")
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                context.startActivity(settingsIntent)
+                                                Toast.makeText(context, "Habilita 'Instalar apps desconocidas' para MiGestor", Toast.LENGTH_LONG).show()
+                                                return@Button
+                                            }
+                                        }
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", diskFile)
+                                        val mime = if (isApk) "application/vnd.android.package-archive" else entry.mimeType.ifBlank { "*/*" }
+                                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, mime)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(viewIntent)
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, e.localizedMessage ?: "No se pudo abrir el archivo", Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("preview_open_install_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isApk) Icons.Default.Unarchive else Icons.Default.InsertDriveFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Abrir o Compartir")
+                                Text(if (isApk) "Instalar APK" else "Abrir archivo")
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { onShare(entry) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("preview_share_button_secondary")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Compartir")
                             }
                         }
                     }
