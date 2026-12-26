@@ -42,15 +42,19 @@ import com.example.services.UpdateService
 import com.example.services.WifiServerState
 import com.example.services.WifiTransferService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class MainTab(val route: String, val label: String) {
     INICIO("inicio", "Inicio"),
@@ -131,6 +135,7 @@ data class MiGestorUiState(
     val directRadarQueuedFiles: List<FileEntryEntity> = emptyList(),
     val showNetworkModal: Boolean = false,
     val showAllToolsModal: Boolean = false,
+    val showRecentFilesScreen: Boolean = false,
     val storageStats: StorageStats = StorageStats(0L, 0L, 1L, 0L),
     val updateInfo: UpdateReleaseInfo? = null,
     val updateError: String? = null,
@@ -174,6 +179,21 @@ class MiGestorViewModel(
         started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
+
+    val recentRealFiles: StateFlow<List<FileEntryEntity>> = allFiles
+        .map { filterRecentRealFiles(it, verifyOnDisk = true, limit = Int.MAX_VALUE) }
+        .flowOn(Dispatchers.IO)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    private val _fullRecentFiles = MutableStateFlow<List<FileEntryEntity>>(emptyList())
+    val fullRecentFiles: StateFlow<List<FileEntryEntity>> = _fullRecentFiles.asStateFlow()
+
+    private val _isScanningRecentFiles = MutableStateFlow(false)
+    val isScanningRecentFiles: StateFlow<Boolean> = _isScanningRecentFiles.asStateFlow()
 
     val trashFiles: StateFlow<List<FileEntryEntity>> = fileService.trashFilesFlow.stateIn(
         scope = viewModelScope,
@@ -355,6 +375,7 @@ class MiGestorViewModel(
                 currentTab = tab,
                 openTabs = (it.openTabs + tab).distinct(),
                 selectedIds = emptySet(),
+                showRecentFilesScreen = false,
                 isTrashUnlocked = if (tab != MainTab.PAPELERA && settings.protectTrash && settings.hasCredentialConfigured) false else it.isTrashUnlocked
             )
         }
@@ -406,6 +427,7 @@ class MiGestorViewModel(
                         explorerFolderId = if (it.explorerFolderId?.startsWith("real_") == true) it.explorerFolderId else null
                     )
                 }
+                refreshAllRecentFiles()
             } else {
                 _uiState.update {
                     it.copy(
@@ -1687,6 +1709,27 @@ class MiGestorViewModel(
     fun openAllToolsModal() { _uiState.update { it.copy(showAllToolsModal = true) } }
     fun closeAllToolsModal() { _uiState.update { it.copy(showAllToolsModal = false) } }
 
+    fun openRecentFilesScreen() {
+        _uiState.update { it.copy(showRecentFilesScreen = true) }
+        refreshAllRecentFiles()
+    }
+
+    fun refreshAllRecentFiles() {
+        viewModelScope.launch {
+            _isScanningRecentFiles.value = true
+            try {
+                val scanned = fileService.scanAllRecentRealFiles(allFiles.value)
+                _fullRecentFiles.value = scanned
+            } finally {
+                _isScanningRecentFiles.value = false
+            }
+        }
+    }
+
+    fun closeRecentFilesScreen() {
+        _uiState.update { it.copy(showRecentFilesScreen = false) }
+    }
+
     // --- Share ---
 
     fun shareEntries(entries: List<FileEntryEntity>) {
@@ -2155,17 +2198,7 @@ class MiGestorViewModel(
     }
 
     fun getRecentUnlockedFiles(all: List<FileEntryEntity>): List<FileEntryEntity> {
-        val byId = all.associateBy { it.id }
-        return all.filter { item ->
-            if (item.isFolder || item.inTrash || item.inVault || item.isDecoy) return@filter false
-            var cur = item.parentId
-            while (cur != null) {
-                val p = byId[cur] ?: break
-                if (p.inTrash || p.inVault || p.isHidden || p.isLocked || p.isDecoy) return@filter false
-                cur = p.parentId
-            }
-            true
-        }.sortedByDescending { it.modifiedAt }.take(12)
+        return filterRecentRealFiles(all, verifyOnDisk = false, limit = 12)
     }
 
     fun getCategoryStorageBreakdown(all: List<FileEntryEntity>): Map<FileCategory, Long> {
@@ -2217,6 +2250,64 @@ class MiGestorViewModel(
             val files = items.filter { !it.isFolder }
                 .sortedWith(compareByDescending<FileEntryEntity> { it.modifiedAt }.thenBy { it.name.lowercase() })
             return folders + files
+        }
+
+        fun isRealRecentFile(entry: FileEntryEntity, verifyOnDisk: Boolean = true): Boolean {
+            if (entry.isFolder || entry.inTrash || entry.inVault || entry.isHidden || entry.isDecoy) return false
+            if (entry.mimeType.equals("inode/directory", ignoreCase = true) ||
+                entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
+            ) {
+                return false
+            }
+            val path = entry.diskPath
+            if (verifyOnDisk && !path.isNullOrBlank()) {
+                val diskFile = File(path)
+                if (!diskFile.exists() || diskFile.isDirectory || !diskFile.isFile) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        fun filterRecentRealFiles(
+            all: List<FileEntryEntity>,
+            verifyOnDisk: Boolean = true,
+            limit: Int = Int.MAX_VALUE
+        ): List<FileEntryEntity> {
+            val byId = all.associateBy { it.id }
+            val filtered = all.asSequence()
+                .filter { item ->
+                    if (!isRealRecentFile(item, verifyOnDisk = verifyOnDisk)) return@filter false
+                    var cur = item.parentId
+                    var guard = 0
+                    while (cur != null && guard < 64) {
+                        val p = byId[cur] ?: break
+                        if (p.inTrash || p.inVault || p.isHidden || p.isLocked || p.isDecoy) {
+                            return@filter false
+                        }
+                        cur = p.parentId
+                        guard++
+                    }
+                    true
+                }
+                .map { item ->
+                    val path = item.diskPath
+                    if (verifyOnDisk && !path.isNullOrBlank()) {
+                        val diskMod = File(path).lastModified()
+                        if (diskMod > 0L && diskMod != item.modifiedAt) {
+                            item.copy(modifiedAt = diskMod)
+                        } else {
+                            item
+                        }
+                    } else {
+                        item
+                    }
+                }
+                .sortedWith(
+                    compareByDescending<FileEntryEntity> { it.modifiedAt }
+                        .thenBy { it.name.lowercase() }
+                )
+            return if (limit == Int.MAX_VALUE) filtered.toList() else filtered.take(limit).toList()
         }
     }
 

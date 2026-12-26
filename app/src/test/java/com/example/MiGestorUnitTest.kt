@@ -166,7 +166,7 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.17", updater.currentVersion)
+        assertEquals("v1.0.19", updater.currentVersion)
         assertTrue(updater.isNewerVersion("1.0.10", "v1.0.11"))
         assertTrue(updater.isNewerVersion("v1.0.10", "v2.0.0"))
         assertFalse(updater.isNewerVersion("v1.0.10", "1.0.10"))
@@ -476,5 +476,130 @@ class MiGestorUnitTest {
             db.close()
         }
         Unit
+    }
+
+    @Test
+    fun `recent real files filter excludes folders and directories and sorts newest first`() {
+        val cacheDir = ApplicationProvider.getApplicationContext<Context>().cacheDir
+        val testRoot = File(cacheDir, "recent_filter_test_${System.currentTimeMillis()}").apply { mkdirs() }
+        val realFolderOnDisk = File(testRoot, "WEBOS_VERS_FOLDER").apply { mkdirs() }
+        val olderFile = File(testRoot, "viejo.pdf").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+            setLastModified(1_000_000L)
+        }
+        val newerFile = File(testRoot, "nuevo.apk").apply {
+            writeBytes(byteArrayOf(4, 5, 6))
+            setLastModified(5_000_000L)
+        }
+        try {
+            val entries = listOf(
+                com.example.data.model.FileEntryEntity(
+                    id = "folder_flag",
+                    name = "galeria-ap",
+                    isFolder = true,
+                    mimeType = "inode/directory",
+                    modifiedAt = 9_999_999L
+                ),
+                com.example.data.model.FileEntryEntity(
+                    id = "stale_dir_on_disk",
+                    name = "WEBOS_VERS_FOLDER",
+                    isFolder = false, // even if DB flag were stale, disk check must exclude directories
+                    mimeType = "application/octet-stream",
+                    diskPath = realFolderOnDisk.absolutePath,
+                    modifiedAt = 9_999_999L
+                ),
+                com.example.data.model.FileEntryEntity(
+                    id = "f_old",
+                    name = "viejo.pdf",
+                    isFolder = false,
+                    mimeType = "application/pdf",
+                    diskPath = olderFile.absolutePath,
+                    modifiedAt = 1_000_000L
+                ),
+                com.example.data.model.FileEntryEntity(
+                    id = "f_new",
+                    name = "nuevo.apk",
+                    isFolder = false,
+                    mimeType = "application/vnd.android.package-archive",
+                    diskPath = newerFile.absolutePath,
+                    modifiedAt = 5_000_000L
+                ),
+                com.example.data.model.FileEntryEntity(
+                    id = "f_vault",
+                    name = "secreto.txt",
+                    isFolder = false,
+                    inVault = true,
+                    mimeType = "text/plain",
+                    modifiedAt = 9_000_000L
+                )
+            )
+            val result = com.example.ui.viewmodel.MiGestorViewModel.filterRecentRealFiles(entries, verifyOnDisk = true)
+            assertEquals(listOf("nuevo.apk", "viejo.pdf"), result.map { it.name })
+        } finally {
+            testRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `apk icon prevalidation rejects fake text apk and accepts valid manifest zip`() {
+        val cacheDir = ApplicationProvider.getApplicationContext<Context>().cacheDir
+        val fakeApk = File(cacheDir, "fake_sample_${System.currentTimeMillis()}.apk").apply {
+            writeText("PK\u0003\u0004Paquete APK antiguo de muestra MiGestor v0.8")
+        }
+        val validZipApk = File(cacheDir, "valid_structure_${System.currentTimeMillis()}.apk")
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(validZipApk)).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml"))
+            zos.write(ByteArray(512) { (it * 73 + 17).toByte() })
+            zos.closeEntry()
+        }
+        try {
+            assertFalse(com.example.ui.components.ApkIconCache.isLikelyValidApkArchive(fakeApk))
+            assertTrue(com.example.ui.components.ApkIconCache.isLikelyValidApkArchive(validZipApk))
+        } finally {
+            fakeApk.delete()
+            validZipApk.delete()
+        }
+    }
+
+    @Test
+    fun `scanAllRecentRealFiles includes nested subfolder files excludes folders and sorts newest first`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+        val root = File(context.cacheDir, "recent_deep_scan_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val dcimCam = File(root, "DCIM/Camera").apply { mkdirs() }
+            val dlSub = File(root, "Download/Proyectos").apply { mkdirs() }
+            val hiddenDir = File(root, ".secret_cache").apply { mkdirs() }
+
+            val fOld = File(dlSub, "manual.pdf").apply {
+                writeText("PDF content")
+                setLastModified(1_000_000L)
+            }
+            val fMid = File(root, "archivo_raiz.zip").apply {
+                writeText("ZIP content")
+                setLastModified(3_000_000L)
+            }
+            val fNew = File(dcimCam, "foto_camara.jpg").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+                setLastModified(7_000_000L)
+            }
+            File(hiddenDir, "hidden.txt").apply {
+                writeText("ignore me")
+                setLastModified(9_000_000L)
+            }
+
+            val scanned = fileService.scanAllRecentRealFiles(emptyList(), rootDir = root)
+            assertEquals(
+                listOf(fNew.name, fMid.name, fOld.name),
+                scanned.map { it.name }
+            )
+            assertTrue(scanned.none { it.isFolder })
+        } finally {
+            root.deleteRecursively()
+            db.close()
+        }
     }
 }

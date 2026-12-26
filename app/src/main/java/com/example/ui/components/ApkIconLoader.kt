@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.zip.ZipFile
 
 data class ApkMetadata(
     val icon: ImageBitmap?,
@@ -39,24 +40,45 @@ data class ApkMetadata(
 
 object ApkIconCache {
     private const val MAX_CACHE_ENTRIES = 64
+    private const val MIN_VALID_APK_BYTES = 128L
+    private val EMPTY_METADATA = ApkMetadata(null, null, null, null)
     private val cache = LruCache<String, ApkMetadata>(MAX_CACHE_ENTRIES)
 
     private fun cacheKey(file: File): String =
         "${file.absolutePath}|${file.lastModified()}|${file.length()}"
 
-    fun getCached(file: File): ApkMetadata? = cache.get(cacheKey(file))
+    fun getCached(file: File): ApkMetadata? =
+        cache.get(cacheKey(file))?.takeIf { it !== EMPTY_METADATA }
 
     suspend fun load(context: Context, apkPath: String): ApkMetadata? = withContext(Dispatchers.IO) {
         val file = File(apkPath)
         if (!file.exists() || !file.isFile || !file.canRead()) return@withContext null
         val key = cacheKey(file)
-        cache.get(key)?.let { return@withContext it }
+        cache.get(key)?.let { cached ->
+            return@withContext if (cached === EMPTY_METADATA) null else cached
+        }
+
+        if (!isLikelyValidApkArchive(file)) {
+            cache.put(key, EMPTY_METADATA)
+            return@withContext null
+        }
 
         val metadata = extractMetadata(context.applicationContext, file)
-        if (metadata != null) {
-            cache.put(key, metadata)
-        }
+        cache.put(key, metadata ?: EMPTY_METADATA)
         metadata
+    }
+
+    internal fun isLikelyValidApkArchive(apkFile: File): Boolean {
+        if (!apkFile.exists() || !apkFile.isFile || !apkFile.canRead()) return false
+        if (apkFile.length() < MIN_VALID_APK_BYTES) return false
+        return try {
+            ZipFile(apkFile).use { zip ->
+                val manifestEntry = zip.getEntry("AndroidManifest.xml")
+                manifestEntry != null && !manifestEntry.isDirectory
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun extractMetadata(context: Context, apkFile: File): ApkMetadata? {

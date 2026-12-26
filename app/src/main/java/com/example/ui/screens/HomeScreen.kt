@@ -173,19 +173,39 @@ fun HomeScreen(
     val byId = remember(allFiles) { allFiles.associateBy { it.id } }
     val recentGroups = remember(recentFiles, byId) {
         val nowMs = System.currentTimeMillis()
-        recentFiles
+        val realFilesOnly = recentFiles
+            .filter { entry ->
+                !entry.isFolder &&
+                    !entry.inTrash &&
+                    !entry.inVault &&
+                    !entry.isHidden &&
+                    !entry.isDecoy &&
+                    !entry.mimeType.equals("inode/directory", ignoreCase = true) &&
+                    !entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
+            }
+            .sortedWith(
+                compareByDescending<FileEntryEntity> { it.modifiedAt }
+                    .thenBy { it.name.lowercase() }
+            )
+        realFilesOnly
             .groupBy { file ->
                 val rel = formatRelativeTimeEs(file.modifiedAt, nowMs)
                 val folderName = file.parentId?.let { byId[it]?.name } ?: "Interno"
                 rel to folderName
             }
             .entries
-            .map { (key, files) ->
+            .mapNotNull { (key, files) ->
+                val groupFiles = files.filter { entry ->
+                    !entry.isFolder &&
+                        !entry.mimeType.equals("inode/directory", ignoreCase = true) &&
+                        !entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
+                }
+                if (groupFiles.isEmpty()) return@mapNotNull null
                 val (relTime, folderName) = key
-                val countLabel = recentCountDescriptor(files)
+                val countLabel = recentCountDescriptor(groupFiles)
                 RecentGroup(
                     header = "$relTime · $countLabel de $folderName",
-                    items = files
+                    items = groupFiles
                 )
             }
     }
@@ -584,12 +604,22 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "Archivo reciente",
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenRecentAllClick() }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                .testTag("recent_header_title_button"),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "Archivo reciente",
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = onToggleHideRecentThumbnails,
@@ -608,7 +638,7 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Ver todos los archivos",
+                                    contentDescription = "Ver todos los archivos recientes",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(22.dp)
                                 )

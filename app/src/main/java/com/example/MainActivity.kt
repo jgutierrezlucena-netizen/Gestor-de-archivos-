@@ -104,6 +104,7 @@ import com.example.services.DirectRadarMode
 import com.example.ui.screens.DirectRadarScreen
 import com.example.ui.screens.ExplorerScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.RecentFilesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TrashScreen
 import com.example.ui.screens.VaultScreen
@@ -185,6 +186,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.securitySettings.collectAsStateWithLifecycle()
     val allFiles by viewModel.allFiles.collectAsStateWithLifecycle()
+    val recentFiles by viewModel.recentRealFiles.collectAsStateWithLifecycle()
+    val fullRecentFiles by viewModel.fullRecentFiles.collectAsStateWithLifecycle()
+    val isScanningRecentFiles by viewModel.isScanningRecentFiles.collectAsStateWithLifecycle()
     val trashFiles by viewModel.trashFiles.collectAsStateWithLifecycle()
     val wifiState by viewModel.wifiState.collectAsStateWithLifecycle()
     val directTransferState by viewModel.directTransferState.collectAsStateWithLifecycle()
@@ -536,7 +540,6 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     }
     val categoryCounts = remember(allFiles) { viewModel.getCategoryCounts(allFiles) }
     val categoryStorageBreakdown = remember(allFiles) { viewModel.getCategoryStorageBreakdown(allFiles) }
-    val recentFiles = remember(allFiles) { viewModel.getRecentUnlockedFiles(allFiles) }
     val archiveFiles = remember(allFiles) { viewModel.getAllArchiveFiles(allFiles) }
 
     ModalNavigationDrawer(
@@ -656,7 +659,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     storageStats = uiState.storageStats,
                                     categoryCounts = categoryCounts,
                                     categoryStorageBreakdown = categoryStorageBreakdown,
-                                    recentFiles = recentFiles,
+                                    recentFiles = fullRecentFiles.ifEmpty { recentFiles },
                                     allFiles = allFiles,
                                     hideRecentThumbnails = settings.hideRecentThumbnails,
                                     wifiServerRunning = wifiState.isRunning,
@@ -683,7 +686,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onOpenWifiTransferClick = { viewModel.openWifiTransferDialog() },
                                     onOpenAllToolsClick = { viewModel.openAllToolsModal() },
                                     onToggleHideRecentThumbnails = { viewModel.toggleHideRecentThumbnails() },
-                                    onOpenRecentAllClick = { viewModel.selectTab(MainTab.EXPLORAR) },
+                                    onOpenRecentAllClick = { viewModel.openRecentFilesScreen() },
                                     onOpenFilePreview = openEntrySmart
                                 )
                             }
@@ -931,6 +934,21 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                 }
             }
         }
+    }
+
+    // Full-screen Recent Files Screen (below preview/details/archive modals so tapped files open on top)
+    if (uiState.showRecentFilesScreen) {
+        RecentFilesScreen(
+            recentFiles = fullRecentFiles.ifEmpty { recentFiles },
+            allFiles = allFiles,
+            hideThumbnails = settings.hideRecentThumbnails,
+            isScanning = isScanningRecentFiles,
+            onToggleHideThumbnails = { viewModel.toggleHideRecentThumbnails() },
+            onOpenFile = openEntrySmart,
+            onShareFile = { viewModel.shareEntries(listOf(it)) },
+            onDetailsFile = { viewModel.openDetails(it) },
+            onBack = { viewModel.closeRecentFilesScreen() }
+        )
     }
 
     // Global Search Modal (launched from top bar magnifying glass)

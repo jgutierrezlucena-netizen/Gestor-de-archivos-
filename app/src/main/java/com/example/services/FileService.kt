@@ -87,6 +87,22 @@ class FileService(
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
         val currentCount = fileDao.countAll()
+        if (currentCount > 0) {
+            // Remove legacy invalid fake APK sample from earlier installs if still present
+            val legacyInvalidApks = fileDao.getAllNow().filter { entry ->
+                !entry.isFolder &&
+                    entry.name == "MiGestor_v0.8_antiguo.apk" &&
+                    entry.sizeBytes < 256L &&
+                    (entry.diskPath?.startsWith(storageRoot.absolutePath) == true)
+            }
+            if (legacyInvalidApks.isNotEmpty()) {
+                legacyInvalidApks.forEach { entry ->
+                    entry.diskPath?.let { path -> File(path).delete() }
+                }
+                fileDao.deleteByIds(legacyInvalidApks.map { it.id })
+            }
+            return@withContext
+        }
         if (currentCount == 0) {
             val now = System.currentTimeMillis()
             val docsId = UUID.randomUUID().toString()
@@ -246,16 +262,6 @@ class FileService(
                 name = "Plantillas_Sistema.tar.gz",
                 parentId = downId,
                 modifiedAt = now - 3_100_000L
-            )
-
-            createSampleTextFile(
-                name = "MiGestor_v0.8_antiguo.apk",
-                parentId = apksId,
-                inVault = false,
-                category = FileCategory.APKS,
-                content = "PK\u0003\u0004Paquete APK antiguo de muestra MiGestor v0.8",
-                mimeType = "application/vnd.android.package-archive",
-                modifiedAt = now - 86_400_000L * 45
             )
 
             // Private Vault sample file
@@ -2443,6 +2449,109 @@ class FileService(
             isDecoy = false,
             storageSource = StorageSource.INTERNAL.name,
             isEncryptedPackage = existing?.isEncryptedPackage ?: name.endsWith(".mgenc", true)
+        )
+    }
+
+    suspend fun scanAllRecentRealFiles(
+        dbFiles: List<FileEntryEntity>,
+        rootDir: File = StoragePermissionHelper.getPrimaryExternalStorageDir()
+    ): List<FileEntryEntity> = withContext(Dispatchers.IO) {
+        val byId = dbFiles.associateBy { it.id }
+        val byDiskPath = dbFiles.mapNotNull { entry ->
+            entry.diskPath?.let { path -> path to entry }
+        }.toMap()
+
+        fun hasBlockedAncestor(entry: FileEntryEntity): Boolean {
+            var cur = entry.parentId
+            var guard = 0
+            while (cur != null && guard < 64) {
+                val p = byId[cur] ?: break
+                if (p.inTrash || p.inVault || p.isHidden || p.isLocked || p.isDecoy) {
+                    return true
+                }
+                cur = p.parentId
+                guard++
+            }
+            return false
+        }
+
+        val collected = LinkedHashMap<String, FileEntryEntity>(dbFiles.size + 128)
+
+        // 1. Include eligible real files already tracked in DB (app-private docs/notes/etc.)
+        dbFiles.forEach { entry ->
+            if (entry.isFolder || entry.inTrash || entry.inVault || entry.isHidden || entry.isDecoy) return@forEach
+            if (entry.mimeType.equals("inode/directory", ignoreCase = true) ||
+                entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
+            ) {
+                return@forEach
+            }
+            if (hasBlockedAncestor(entry)) return@forEach
+
+            val path = entry.diskPath
+            if (!path.isNullOrBlank()) {
+                val f = File(path)
+                if (!f.exists() || !f.isFile || f.isDirectory) return@forEach
+                val realMod = f.lastModified().takeIf { it > 0L } ?: entry.modifiedAt
+                val updated = if (realMod != entry.modifiedAt) entry.copy(modifiedAt = realMod) else entry
+                collected[f.absolutePath] = updated
+            } else {
+                collected[entry.id] = entry
+            }
+        }
+
+        // 2. Recursively scan all readable real storage folders (excluding hidden dot dirs & restricted Android/data, Android/obb)
+        if (rootDir.exists() && rootDir.isDirectory && rootDir.canRead()) {
+            val rootCanonical = runCatching { rootDir.canonicalPath }.getOrElse { rootDir.absolutePath }
+            val visitedDirs = HashSet<String>(128)
+            val stack = ArrayDeque<Pair<File, Int>>()
+            stack.addLast(rootDir to 0)
+
+            while (stack.isNotEmpty()) {
+                val (dir, depth) = stack.removeLast()
+                if (depth > 8) continue
+                val dirCanonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+                if (!visitedDirs.add(dirCanonical)) continue
+
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    val name = child.name
+                    if (name.startsWith(".")) continue
+
+                    if (child.isDirectory) {
+                        val rel = dirCanonical.removePrefix(rootCanonical).trimStart(File.separatorChar)
+                        val isRestrictedAndroidSub = (rel.equals("Android", ignoreCase = true) &&
+                            (name.equals("data", ignoreCase = true) || name.equals("obb", ignoreCase = true)))
+                        if (isRestrictedAndroidSub) continue
+
+                        val dirEntity = byDiskPath[child.absolutePath] ?: byId[realEntryId(child)]
+                        if (dirEntity != null &&
+                            (dirEntity.inTrash || dirEntity.inVault || dirEntity.isHidden || dirEntity.isLocked || dirEntity.isDecoy || hasBlockedAncestor(dirEntity))
+                        ) {
+                            continue
+                        }
+                        if (child.canRead()) {
+                            stack.addLast(child to (depth + 1))
+                        }
+                    } else if (child.isFile) {
+                        val existing = byDiskPath[child.absolutePath] ?: byId[realEntryId(child)]
+                        if (existing != null) {
+                            if (existing.isFolder || existing.inTrash || existing.inVault || existing.isHidden || existing.isDecoy || hasBlockedAncestor(existing)) {
+                                continue
+                            }
+                        }
+                        val parentEntityId = existing?.parentId ?: (byDiskPath[dir.absolutePath]?.id ?: realEntryId(dir))
+                        val entity = fileToEntity(child, parentId = parentEntityId, existing = existing)
+                        if (!entity.isFolder && !entity.inTrash && !entity.inVault && !entity.isHidden && !entity.isDecoy) {
+                            collected[child.absolutePath] = entity
+                        }
+                    }
+                }
+            }
+        }
+
+        collected.values.sortedWith(
+            compareByDescending<FileEntryEntity> { it.modifiedAt }
+                .thenBy { it.name.lowercase() }
         )
     }
 

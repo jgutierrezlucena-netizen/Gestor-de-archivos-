@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.migestor.vkqzmp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 17
-    versionName = "1.0.17"
+    versionCode = 19
+    versionName = "1.0.19"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
