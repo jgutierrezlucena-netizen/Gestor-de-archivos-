@@ -436,13 +436,20 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         val msg = uiState.statusMessage
         if (msg != null) {
             val hasUndo = uiState.lastTrashedUndoIds.isNotEmpty()
+            val needsPermissionAction = !hasUndo && msg.contains("Acceso a todos los archivos", ignoreCase = true)
             val result = snackbarHostState.showSnackbar(
                 message = msg,
-                actionLabel = if (hasUndo) "Deshacer" else null,
-                duration = if (hasUndo) SnackbarDuration.Long else SnackbarDuration.Short
+                actionLabel = when {
+                    hasUndo -> "Deshacer"
+                    needsPermissionAction -> "Permitir"
+                    else -> null
+                },
+                duration = if (hasUndo || needsPermissionAction) SnackbarDuration.Long else SnackbarDuration.Short
             )
             if (hasUndo && result == SnackbarResult.ActionPerformed) {
                 viewModel.undoLastTrashMove()
+            } else if (needsPermissionAction && result == SnackbarResult.ActionPerformed) {
+                requestAllFilesAccess()
             } else if (hasUndo) {
                 viewModel.clearTrashUndo()
             }
@@ -723,13 +730,30 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                             onDismiss = { viewModel.dismissUpdateBanner() }
                         )
 
+                        val mergedRecentFiles = remember(fullRecentFiles, recentFiles) {
+                            if (fullRecentFiles.isEmpty()) {
+                                recentFiles
+                            } else {
+                                val map = LinkedHashMap<String, FileEntryEntity>(fullRecentFiles.size + recentFiles.size)
+                                fullRecentFiles.forEach { map[it.diskPath ?: it.id] = it }
+                                recentFiles.forEach { item ->
+                                    val key = item.diskPath ?: item.id
+                                    val prev = map[key]
+                                    if (prev == null || item.modifiedAt >= prev.modifiedAt) {
+                                        map[key] = item
+                                    }
+                                }
+                                com.example.ui.util.FileSortUtil.sortRecentFilesNewestFirst(map.values.toList())
+                            }
+                        }
+
                         when (uiState.currentTab) {
                             MainTab.INICIO -> {
                                 HomeScreen(
                                     storageStats = uiState.storageStats,
                                     categoryCounts = categoryCounts,
                                     categoryStorageBreakdown = categoryStorageBreakdown,
-                                    recentFiles = fullRecentFiles.ifEmpty { recentFiles },
+                                    recentFiles = mergedRecentFiles,
                                     allFiles = allFiles,
                                     hideRecentThumbnails = settings.hideRecentThumbnails,
                                     wifiServerRunning = wifiState.isRunning,
@@ -1016,8 +1040,24 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
 
     // Full-screen Recent Files Screen (below preview/details/archive modals so tapped files open on top)
     if (uiState.showRecentFilesScreen) {
+        val mergedRecentForModal = remember(fullRecentFiles, recentFiles) {
+            if (fullRecentFiles.isEmpty()) {
+                recentFiles
+            } else {
+                val map = LinkedHashMap<String, FileEntryEntity>(fullRecentFiles.size + recentFiles.size)
+                fullRecentFiles.forEach { map[it.diskPath ?: it.id] = it }
+                recentFiles.forEach { item ->
+                    val key = item.diskPath ?: item.id
+                    val prev = map[key]
+                    if (prev == null || item.modifiedAt >= prev.modifiedAt) {
+                        map[key] = item
+                    }
+                }
+                com.example.ui.util.FileSortUtil.sortRecentFilesNewestFirst(map.values.toList())
+            }
+        }
         RecentFilesScreen(
-            recentFiles = fullRecentFiles.ifEmpty { recentFiles },
+            recentFiles = mergedRecentForModal,
             allFiles = allFiles,
             hideThumbnails = settings.hideRecentThumbnails,
             isScanning = isScanningRecentFiles,
@@ -1195,7 +1235,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                 viewModel.closeDirectRadar()
                 viewModel.openWifiTransferDialog()
             },
-            onClearFeedback = { viewModel.clearDirectFeedback() }
+            onClearFeedback = { viewModel.clearDirectFeedback() },
+            hasAllFilesAccess = uiState.hasAllFilesAccess,
+            onRequestAllFilesAccess = requestAllFilesAccess
         )
     }
 

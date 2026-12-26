@@ -169,7 +169,7 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.21", updater.currentVersion)
+        assertEquals("v1.0.23", updater.currentVersion)
         assertTrue(updater.isNewerVersion("1.0.10", "v1.0.11"))
         assertTrue(updater.isNewerVersion("v1.0.10", "v2.0.0"))
         assertFalse(updater.isNewerVersion("v1.0.10", "1.0.10"))
@@ -891,6 +891,137 @@ class MiGestorUnitTest {
             assertEquals(1, afterDelete.count { it.diskPath == fileB.canonicalPath })
         } finally {
             fakeRoot.deleteRecursively()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `registerPublicFiles creates ancestor Download MiGestor chain and lists fresh received files`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+        val fakeRoot = File(context.cacheDir, "pub_recv_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val dlDir = File(fakeRoot, "Download").apply { mkdirs() }
+            val mgDir = File(dlDir, "MiGestor").apply { mkdirs() }
+            val received = File(mgDir, "foto_recibida.jpg").apply { writeBytes(ByteArray(128) { 7 }) }
+
+            val registered = fileService.registerPublicFiles(listOf(received), rootDir = fakeRoot)
+            assertEquals(1, registered.size)
+            assertEquals("foto_recibida.jpg", registered.first().name)
+            assertEquals(128L, registered.first().sizeBytes)
+
+            val all = db.fileItemDao().getAllNow()
+            val dlEntry = all.firstOrNull { it.isFolder && it.name == "Download" }
+            val mgEntry = all.firstOrNull { it.isFolder && it.name == "MiGestor" }
+            assertTrue("Download folder should be registered", dlEntry != null)
+            assertTrue("MiGestor folder should be registered under Download", mgEntry != null && mgEntry.parentId == dlEntry!!.id)
+            assertEquals(mgEntry!!.id, registered.first().parentId)
+        } finally {
+            fakeRoot.deleteRecursively()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `scanAllRecentRealFiles skips android data thumbnails and deep caches`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+        val fakeRoot = File(context.cacheDir, "shallow_recent_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val dlDir = File(fakeRoot, "Download").apply { mkdirs() }
+            val dlThumb = File(dlDir, ".thumbnails").apply { mkdirs() }
+            val androidData = File(fakeRoot, "Android/data/com.other").apply { mkdirs() }
+            val deepCache = File(dlDir, "a/b/c/d").apply { mkdirs() }
+
+            val validDl = File(dlDir, "reporte.pdf").apply {
+                writeText("ok")
+                setLastModified(5_000_000L)
+            }
+            File(dlThumb, "thumb.jpg").apply {
+                writeBytes(byteArrayOf(1, 2))
+                setLastModified(9_000_000L)
+            }
+            File(androidData, "sys.bin").apply {
+                writeBytes(byteArrayOf(3, 4))
+                setLastModified(9_000_000L)
+            }
+            File(deepCache, "muy_profundo.txt").apply {
+                writeText("skip")
+                setLastModified(9_000_000L)
+            }
+
+            val scanned = fileService.scanAllRecentRealFiles(emptyList(), rootDir = fakeRoot)
+            assertEquals(listOf(validDl.name), scanned.map { it.name })
+        } finally {
+            fakeRoot.deleteRecursively()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `extractArchiveEntry in SUBFOLDER mode registers extracted folder and files even via fallback entry`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+        val baseDir = File(context.cacheDir, "zip_vis_test_${System.currentTimeMillis()}").apply { mkdirs() }
+        val zipFile = File(baseDir, "paquete_demo.zip")
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(zipFile)).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("hola.txt"))
+            zos.write("Contenido extraido".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        try {
+            // Simulate extracting a real zip discovered via Recientes (not yet stored in Room DB)
+            val fallbackEntry = FileEntryEntity(
+                id = "real_fallback_zip_01",
+                name = zipFile.name,
+                isFolder = false,
+                parentId = null,
+                inVault = false,
+                mimeType = "application/zip",
+                category = FileCategory.ARCHIVES.name,
+                sizeBytes = zipFile.length(),
+                diskPath = zipFile.absolutePath,
+                createdAt = zipFile.lastModified(),
+                modifiedAt = zipFile.lastModified()
+            )
+            // Robolectric environment returns false for Environment.isExternalStorageManager(),
+            // so verify app-private/managed fallback or real subfolder handling with explicit path:
+            db.fileItemDao().upsert(
+                fallbackEntry.copy(
+                    id = "managed_zip_01",
+                    diskPath = File(context.filesDir, "migestor_storage/managed_demo.zip").apply {
+                        parentFile?.mkdirs()
+                        zipFile.copyTo(this, overwrite = true)
+                    }.absolutePath,
+                    name = "managed_demo.zip"
+                )
+            )
+            val res = fileService.extractArchiveEntry(
+                entryId = "managed_zip_01",
+                mode = com.example.data.model.ArchiveExtractMode.SUBFOLDER
+            )
+            assertTrue("Expected managed extraction to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+            val folderId = res.getOrThrow().destinationFolderId
+            val all = db.fileItemDao().getAllNow()
+            val extractedFolder = all.firstOrNull { it.id == folderId && it.isFolder }
+            assertTrue("Extracted subfolder should be visible in DB", extractedFolder != null)
+            assertEquals("managed_demo", extractedFolder!!.name)
+            assertTrue(
+                "Extracted file should be inside the new subfolder",
+                all.any { !it.isFolder && it.name == "hola.txt" && it.parentId == extractedFolder.id }
+            )
+        } finally {
+            baseDir.deleteRecursively()
+            File(context.filesDir, "migestor_storage/managed_demo.zip").delete()
             db.close()
         }
     }

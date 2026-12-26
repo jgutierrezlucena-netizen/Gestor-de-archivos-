@@ -93,7 +93,9 @@ fun DirectRadarScreen(
     onPickFilesClick: () -> Unit,
     onShareViaAndroidSheet: () -> Unit,
     onOpenQrIpFallback: () -> Unit,
-    onClearFeedback: () -> Unit
+    onClearFeedback: () -> Unit,
+    hasAllFilesAccess: Boolean = true,
+    onRequestAllFilesAccess: () -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -393,7 +395,41 @@ fun DirectRadarScreen(
                         }
                     }
                 }
-                state.errorMessage?.let { err ->
+                val showPermBanner = state.needsAllFilesPermission || (!isSendMode && !hasAllFilesAccess)
+                if (showPermBanner) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Rose500.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Rose500.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = Rose500, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = state.errorMessage ?: "Se requiere Acceso a todos los archivos para guardar en Download/MiGestor",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Rose500,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = onRequestAllFilesAccess,
+                                colors = ButtonDefaults.buttonColors(containerColor = Rose500, contentColor = Color.White),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("radar_grant_all_files_button")
+                            ) {
+                                Text("Conceder acceso a todos los archivos")
+                            }
+                        }
+                    }
+                } else state.errorMessage?.let { err ->
                     Spacer(modifier = Modifier.height(12.dp))
                     Surface(
                         shape = RoundedCornerShape(12.dp),

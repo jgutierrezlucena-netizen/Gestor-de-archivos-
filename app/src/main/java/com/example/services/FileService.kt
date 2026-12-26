@@ -36,6 +36,8 @@ import com.example.data.model.StorageSource
 import com.example.data.model.ZipCompressionLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -614,13 +616,35 @@ class FileService(
         storageSource: StorageSource = StorageSource.INTERNAL,
         isEncryptedPackage: Boolean = false
     ): FileEntryEntity {
-        val id = UUID.randomUUID().toString()
-        val targetRoot = if (inVault) ensureVaultNoMedia() else storageRoot
-        val diskFile = File(targetRoot, "${id}_${sanitizeFilename(name)}")
-        FileOutputStream(diskFile).use { it.write(bytes) }
+        val parent = parentId?.let { fileDao.getById(it) }
+        val targetRealDir: File? = if (!inVault && !isDecoy && storageSource == StorageSource.INTERNAL &&
+            parent != null && parent.id.startsWith("real_") && parent.diskPath != null
+        ) {
+            File(parent.diskPath)
+        } else {
+            null
+        }
+        val diskFile: File
+        val id: String
+        if (targetRealDir != null) {
+            requireAllFilesAccessForPath(targetRealDir)
+            if (!targetRealDir.exists()) targetRealDir.mkdirs()
+            diskFile = uniquePublicFile(targetRealDir, sanitizeFilenameKeepSpaces(name))
+            id = realEntryId(diskFile)
+        } else {
+            id = UUID.randomUUID().toString()
+            val targetRoot = if (inVault) ensureVaultNoMedia() else storageRoot
+            diskFile = File(targetRoot, "${id}_${sanitizeFilename(name)}")
+        }
+        FileOutputStream(diskFile).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        val actualMod = diskFile.lastModified().takeIf { it > 0L } ?: modifiedAt
         val entry = FileEntryEntity(
             id = id,
-            name = name,
+            name = if (targetRealDir != null) diskFile.name else name,
             isFolder = false,
             parentId = parentId,
             inVault = inVault,
@@ -628,9 +652,10 @@ class FileService(
             mimeType = mimeType,
             category = category.name,
             diskPath = diskFile.absolutePath,
+            originalPath = if (targetRealDir != null) diskFile.absolutePath else "",
             sha256 = CryptoService.computeSha256(bytes),
-            createdAt = modifiedAt,
-            modifiedAt = modifiedAt,
+            createdAt = actualMod,
+            modifiedAt = actualMod,
             isFavorite = isFavorite,
             colorTag = colorTag,
             isDecoy = isDecoy,
@@ -638,6 +663,9 @@ class FileService(
             isEncryptedPackage = isEncryptedPackage
         )
         fileDao.upsert(entry)
+        if (targetRealDir != null) {
+            scanPaths(listOf(diskFile.absolutePath))
+        }
         return entry
     }
 
@@ -652,9 +680,26 @@ class FileService(
             val resolver = context.contentResolver
             val displayName = queryDisplayName(uri) ?: "archivo_${System.currentTimeMillis()}"
             val mimeType = resolver.getType(uri) ?: guessMimeType(displayName)
-            val id = UUID.randomUUID().toString()
-            val targetRoot = if (inVault) ensureVaultNoMedia() else storageRoot
-            val diskFile = File(targetRoot, "${id}_${sanitizeFilename(displayName)}")
+            val parent = parentId?.let { fileDao.getById(it) }
+            val targetRealDir: File? = if (!inVault && !isDecoy && storageSource == StorageSource.INTERNAL &&
+                parent != null && parent.id.startsWith("real_") && parent.diskPath != null
+            ) {
+                File(parent.diskPath)
+            } else {
+                null
+            }
+            val diskFile: File
+            val id: String
+            if (targetRealDir != null) {
+                requireAllFilesAccessForPath(targetRealDir)
+                if (!targetRealDir.exists()) targetRealDir.mkdirs()
+                diskFile = uniquePublicFile(targetRealDir, sanitizeFilenameKeepSpaces(displayName))
+                id = realEntryId(diskFile)
+            } else {
+                id = UUID.randomUUID().toString()
+                val targetRoot = if (inVault) ensureVaultNoMedia() else storageRoot
+                diskFile = File(targetRoot, "${id}_${sanitizeFilename(displayName)}")
+            }
             val digest = MessageDigest.getInstance("SHA-256")
             var totalBytes = 0L
 
@@ -668,16 +713,18 @@ class FileService(
                         digest.update(buffer, 0, read)
                         totalBytes += read
                     }
+                    output.flush()
+                    runCatching { output.fd.sync() }
                 }
             } ?: error("No se pudo abrir el archivo seleccionado")
 
             val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
             val category = detectCategory(displayName, mimeType, parentId)
-            val now = System.currentTimeMillis()
+            val now = diskFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
             val isPkg = displayName.endsWith(".mgenc", true) || displayName.endsWith(".mgbak", true)
             val entry = FileEntryEntity(
                 id = id,
-                name = displayName,
+                name = if (targetRealDir != null) diskFile.name else displayName,
                 isFolder = false,
                 parentId = parentId,
                 inVault = inVault,
@@ -685,6 +732,7 @@ class FileService(
                 mimeType = mimeType,
                 category = category.name,
                 diskPath = diskFile.absolutePath,
+                originalPath = if (targetRealDir != null) diskFile.absolutePath else "",
                 sha256 = sha256,
                 createdAt = now,
                 modifiedAt = now,
@@ -693,6 +741,9 @@ class FileService(
                 isEncryptedPackage = isPkg
             )
             fileDao.upsert(entry)
+            if (targetRealDir != null) {
+                scanPaths(listOf(diskFile.absolutePath))
+            }
             entry
         }
     }
@@ -702,12 +753,13 @@ class FileService(
         parentId: String?,
         inVault: Boolean,
         storageSource: StorageSource = StorageSource.INTERNAL,
-        isDecoy: Boolean = false
+        isDecoy: Boolean = false,
+        forceManaged: Boolean = false
     ): FileEntryEntity = withContext(Dispatchers.IO) {
         val cleanName = name.trim().ifEmpty { "Nueva carpeta" }
         val now = System.currentTimeMillis()
         val parent = parentId?.let { fileDao.getById(it) }
-        val isRealTarget = !inVault && !isDecoy && storageSource == StorageSource.INTERNAL &&
+        val isRealTarget = !forceManaged && !inVault && !isDecoy && storageSource == StorageSource.INTERNAL &&
             ((parent != null && parent.id.startsWith("real_") && parent.diskPath != null) ||
                 (parent == null && StoragePermissionHelper.hasAllFilesAccess(context)))
         if (isRealTarget) {
@@ -955,27 +1007,100 @@ class FileService(
     ) = withContext(Dispatchers.IO) {
         val all = fileDao.getAllNow()
         val byId = all.associateBy { it.id }
+        val targetParentEntry = targetParentId?.let { byId[it] }
+        val targetRealRootDir: File? = if (!targetInVault &&
+            targetParentEntry != null &&
+            targetParentEntry.id.startsWith("real_") &&
+            targetParentEntry.diskPath != null
+        ) {
+            File(targetParentEntry.diskPath)
+        } else {
+            null
+        }
+        if (targetRealRootDir != null) {
+            requireAllFilesAccessForPath(targetRealRootDir)
+        }
+        val copiedPublicPaths = mutableListOf<String>()
 
-        suspend fun copyRecursive(source: FileEntryEntity, newParentId: String?) {
+        suspend fun copyRecursive(source: FileEntryEntity, newParentId: String?, destRealDir: File?) {
             if (newParentId == source.id) return
-            val newId = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
+            val copyName = if (source.parentId == newParentId && source.inVault == targetInVault) {
+                "${source.name} (copia)"
+            } else {
+                source.name
+            }
+
+            if (destRealDir != null) {
+                if (source.isFolder) {
+                    val dstDir = uniquePublicFile(destRealDir, sanitizeFilenameKeepSpaces(copyName))
+                    if (!dstDir.exists() && !dstDir.mkdirs()) {
+                        throw IOException("No se pudo crear la carpeta ${dstDir.absolutePath}")
+                    }
+                    val newId = realEntryId(dstDir)
+                    copiedPublicPaths.add(dstDir.absolutePath)
+                    fileDao.upsert(
+                        source.copy(
+                            id = newId,
+                            name = dstDir.name,
+                            parentId = newParentId,
+                            inVault = false,
+                            inTrash = false,
+                            deletedAt = null,
+                            diskPath = dstDir.absolutePath,
+                            originalPath = dstDir.absolutePath,
+                            createdAt = now,
+                            modifiedAt = dstDir.lastModified().takeIf { it > 0L } ?: now
+                        )
+                    )
+                    val children = all.filter { it.parentId == source.id && !it.inTrash }
+                    children.forEach { child -> copyRecursive(child, newId, dstDir) }
+                } else if (source.diskPath != null) {
+                    val srcFile = File(source.diskPath)
+                    if (srcFile.exists()) {
+                        val dstFile = uniquePublicFile(destRealDir, sanitizeFilenameKeepSpaces(copyName))
+                        FileInputStream(srcFile).use { input ->
+                            FileOutputStream(dstFile).use { output ->
+                                input.copyTo(output)
+                                output.flush()
+                                runCatching { output.fd.sync() }
+                            }
+                        }
+                        val newId = realEntryId(dstFile)
+                        copiedPublicPaths.add(dstFile.absolutePath)
+                        val mod = dstFile.lastModified().takeIf { it > 0L } ?: now
+                        fileDao.upsert(
+                            source.copy(
+                                id = newId,
+                                name = dstFile.name,
+                                parentId = newParentId,
+                                inVault = false,
+                                inTrash = false,
+                                deletedAt = null,
+                                diskPath = dstFile.absolutePath,
+                                originalPath = dstFile.absolutePath,
+                                sizeBytes = dstFile.length().coerceAtLeast(0L),
+                                createdAt = mod,
+                                modifiedAt = mod
+                            )
+                        )
+                    }
+                }
+                return
+            }
+
+            val newId = UUID.randomUUID().toString()
             val newDiskPath = if (!source.isFolder && source.diskPath != null) {
                 val srcFile = File(source.diskPath)
                 if (srcFile.exists()) {
-                    val dstFile = File(storageRoot, "${newId}_${sanitizeFilename(source.name)}")
+                    val dstRoot = if (targetInVault) ensureVaultNoMedia() else storageRoot
+                    val dstFile = File(dstRoot, "${newId}_${sanitizeFilename(source.name)}")
                     FileInputStream(srcFile).use { input ->
                         FileOutputStream(dstFile).use { output -> input.copyTo(output) }
                     }
                     dstFile.absolutePath
                 } else null
             } else null
-
-            val copyName = if (source.parentId == newParentId && source.inVault == targetInVault) {
-                "${source.name} (copia)"
-            } else {
-                source.name
-            }
 
             fileDao.upsert(
                 source.copy(
@@ -992,12 +1117,15 @@ class FileService(
             )
             if (source.isFolder) {
                 val children = all.filter { it.parentId == source.id && !it.inTrash }
-                children.forEach { child -> copyRecursive(child, newId) }
+                children.forEach { child -> copyRecursive(child, newId, null) }
             }
         }
 
         ids.forEach { id ->
-            byId[id]?.let { copyRecursive(it, targetParentId) }
+            byId[id]?.let { copyRecursive(it, targetParentId, targetRealRootDir) }
+        }
+        if (copiedPublicPaths.isNotEmpty()) {
+            scanPaths(copiedPublicPaths)
         }
     }
 
@@ -1400,6 +1528,10 @@ class FileService(
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun scanPublicPaths(paths: List<String>) {
+        scanPaths(paths)
     }
 
     private fun scanPaths(paths: List<String>) {
@@ -2218,12 +2350,19 @@ class FileService(
         customTargetInVault: Boolean = false,
         selectedPaths: Set<String>? = null,
         password: String? = null,
+        archiveEntryFallback: FileEntryEntity? = null,
         onProgress: (Float) -> Unit = {}
     ): Result<ExtractArchiveResult> = withContext(Dispatchers.IO) {
         runCatching {
             val wakeLock = AppNotificationHelper.acquireTemporaryWakeLock(context, "ArchiveExtract")
             try {
-            val archiveItem = fileDao.getById(entryId) ?: error("Archivo comprimido no encontrado")
+            val dbArchiveItem = fileDao.getById(entryId)
+            val archiveItem = dbArchiveItem
+                ?: archiveEntryFallback?.takeIf { it.id == entryId }
+                ?: error("Archivo comprimido no encontrado")
+            if (dbArchiveItem == null && archiveItem.id.startsWith("real_") && !archiveItem.inVault && !archiveItem.inTrash) {
+                runCatching { fileDao.upsert(archiveItem) }
+            }
             val diskPath = archiveItem.diskPath ?: error("Archivo sin contenido en disco")
             val archiveFile = File(diskPath)
             if (!archiveFile.exists()) error("El archivo físico no existe: ${archiveItem.name}")
@@ -2256,13 +2395,40 @@ class FileService(
                     parentEntry?.diskPath != null -> File(parentEntry.diskPath)
                     archiveParentRealDir != null -> archiveParentRealDir
                     else -> StoragePermissionHelper.getPrimaryExternalStorageDir()
-                }
+                }.let { dir -> runCatching { dir.canonicalFile }.getOrElse { dir } }
                 requireAllFilesAccessForPath(baseRealDir)
 
-                val baseParentId = when (mode) {
-                    ArchiveExtractMode.CUSTOM_DESTINATION -> customTargetParentId
-                    else -> archiveItem.parentId
+                // Ensure ancestor folder chain exists in Room DB so extracted folder always has a valid parentId
+                val primaryRoot = StoragePermissionHelper.getPrimaryExternalStorageDir()
+                val primaryCanonical = runCatching { primaryRoot.canonicalPath }.getOrElse { primaryRoot.absolutePath }
+                val baseCanonical = runCatching { baseRealDir.canonicalPath }.getOrElse { baseRealDir.absolutePath }
+                val ancestorUpserts = LinkedHashMap<String, FileEntryEntity>()
+                val existingById = if (parentEntry == null) fileDao.getAllNow().associateBy { it.id } else emptyMap()
+
+                fun ensureRealAncestorChain(dir: File): String? {
+                    val dirCanonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+                    if (dirCanonical == primaryCanonical || !dirCanonical.startsWith(primaryCanonical)) return null
+                    val ancParentId = dir.parentFile?.let { ensureRealAncestorChain(it) }
+                    val id = realEntryId(dir)
+                    val entity = ancestorUpserts[id] ?: existingById[id] ?: fileToEntity(dir, parentId = ancParentId, existing = null)
+                    ancestorUpserts[id] = entity
+                    return id
                 }
+
+                val resolvedParentEntry: FileEntryEntity? = when {
+                    parentEntry != null && parentEntry.id.startsWith("real_") -> parentEntry
+                    mode == ArchiveExtractMode.CUSTOM_DESTINATION && customTargetParentId == null -> null
+                    baseCanonical == primaryCanonical -> null
+                    baseCanonical.startsWith(primaryCanonical) -> {
+                        val ensuredId = ensureRealAncestorChain(baseRealDir)
+                        if (ancestorUpserts.isNotEmpty()) {
+                            ancestorUpserts.values.toList().chunked(400).forEach { fileDao.upsertAll(it) }
+                        }
+                        ensuredId?.let { ancestorUpserts[it] ?: fileDao.getById(it) }
+                    }
+                    else -> parentEntry
+                }
+                val resolvedParentId: String? = resolvedParentEntry?.id
 
                 val targetDir: File
                 val targetFolderEntity: FileEntryEntity?
@@ -2276,13 +2442,21 @@ class FileService(
                         }
                         createdSubfolder = true
                     }
-                    targetFolderEntity = fileToEntity(targetDir, parentId = baseParentId, existing = fileDao.getById(realEntryId(targetDir)))
+                    val now = System.currentTimeMillis()
+                    targetFolderEntity = fileToEntity(
+                        file = targetDir,
+                        parentId = resolvedParentId,
+                        existing = fileDao.getById(realEntryId(targetDir)),
+                        cachedIsDir = true,
+                        cachedModifiedAt = maxOf(targetDir.lastModified(), now),
+                        cachedSize = 0L
+                    ).copy(isFolder = true, inVault = false, inTrash = false)
                 } else {
                     targetDir = baseRealDir
                     if (!targetDir.exists() && !targetDir.mkdirs()) {
                         throw IOException("No se pudo acceder a la carpeta de destino: ${targetDir.absolutePath}")
                     }
-                    targetFolderEntity = baseParentId?.let { fileDao.getById(it) }
+                    targetFolderEntity = resolvedParentEntry
                 }
 
                 val summary = try {
@@ -2302,28 +2476,37 @@ class FileService(
                     throw t
                 }
 
+                // Always upsert the created subfolder first so it is immediately visible in Explorer
                 if (mode == ArchiveExtractMode.SUBFOLDER && targetFolderEntity != null) {
-                    fileDao.upsert(targetFolderEntity)
+                    val refreshedFolder = targetFolderEntity.copy(
+                        parentId = resolvedParentId,
+                        modifiedAt = maxOf(targetDir.lastModified(), System.currentTimeMillis()),
+                        inTrash = false,
+                        inVault = false
+                    )
+                    fileDao.upsert(refreshedFolder)
+                    syncRealDirectory(refreshedFolder)
+                } else if (targetFolderEntity != null && targetFolderEntity.id.startsWith("real_")) {
+                    syncRealDirectory(targetFolderEntity)
+                } else {
+                    syncRealRootOnly(baseRealDir)
+                }
+
+                // Always refresh the parent folder so the new subfolder / extracted files show up immediately
+                if (mode == ArchiveExtractMode.SUBFOLDER) {
+                    if (resolvedParentEntry != null && resolvedParentEntry.id.startsWith("real_")) {
+                        syncRealDirectory(resolvedParentEntry)
+                    } else if (resolvedParentId == null) {
+                        syncRealRootOnly(baseRealDir)
+                    }
                 }
 
                 scanPaths(summary.extractedPaths + targetDir.absolutePath)
 
-                // Sync real destination directory directly from disk so extracted items appear immediately
-                if (targetFolderEntity != null && targetFolderEntity.id.startsWith("real_")) {
-                    syncRealDirectory(targetFolderEntity)
-                } else if (baseParentId == null) {
-                    syncRealDeviceStorage(targetDir)
-                }
-
-                // Also ensure parent directory reflects the new subfolder if SUBFOLDER mode
-                if (mode == ArchiveExtractMode.SUBFOLDER && parentEntry != null && parentEntry.id.startsWith("real_")) {
-                    syncRealDirectory(parentEntry)
-                }
-
                 return@runCatching ExtractArchiveResult(
                     extractedCount = summary.extractedFiles,
                     destinationPath = targetDir.absolutePath,
-                    destinationFolderId = targetFolderEntity?.id ?: baseParentId,
+                    destinationFolderId = targetFolderEntity?.id ?: resolvedParentId,
                     isRealStorage = true
                 )
             }
@@ -2345,7 +2528,7 @@ class FileService(
                     ArchiveExtractMode.CUSTOM_DESTINATION -> customTargetParentId
                     ArchiveExtractMode.SUBFOLDER -> {
                         val baseName = ArchiveService.stripArchiveExtension(archiveItem.name)
-                        createFolder(baseName, archiveItem.parentId, destInVault).id
+                        createFolder(baseName, archiveItem.parentId, destInVault, forceManaged = true).id
                     }
                 }
 
@@ -2363,7 +2546,7 @@ class FileService(
                         if (cached != null) {
                             curParent = cached
                         } else {
-                            val created = createFolder(part, curParent, destInVault)
+                            val created = createFolder(part, curParent, destInVault, forceManaged = true)
                             folderCache[acc] = created.id
                             curParent = created.id
                         }
@@ -2689,6 +2872,95 @@ class FileService(
         dedupedUpsert.size
     }
 
+    suspend fun syncRealRootOnly(
+        rootDir: File = StoragePermissionHelper.getPrimaryExternalStorageDir()
+    ): Int = withContext(Dispatchers.IO) {
+        if (!rootDir.exists() || !rootDir.canRead()) return@withContext 0
+        val rootChildren = rootDir.listFiles() ?: return@withContext 0
+        val allExisting = fileDao.getAllNow()
+        val existingById = allExisting.associateBy { it.id }
+        val toUpsert = LinkedHashMap<String, FileEntryEntity>()
+        val seenIds = mutableSetOf<String>()
+
+        rootChildren
+            .filter { !it.name.startsWith(".") && !it.name.equals(".thumbnails", true) && !isInsideVaultRoot(it.absolutePath) }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
+            .forEach { file ->
+                currentCoroutineContext().ensureActive()
+                val id = realEntryId(file)
+                val entity = fileToEntity(file, parentId = null, existing = existingById[id])
+                if (!entity.inVault && !entity.inTrash) {
+                    toUpsert[entity.id] = entity
+                    seenIds.add(entity.id)
+                }
+            }
+
+        if (toUpsert.isNotEmpty()) {
+            toUpsert.values.toList().chunked(400).forEach { chunk ->
+                fileDao.upsertAll(chunk)
+            }
+        }
+
+        val staleIds = mutableSetOf<String>()
+        allExisting.filter { entry ->
+            entry.id.startsWith("real_") &&
+                entry.parentId == null &&
+                !entry.inTrash &&
+                !entry.inVault &&
+                entry.diskPath != null
+        }.forEach { entry ->
+            if (entry.id !in seenIds && !File(entry.diskPath!!).exists()) {
+                staleIds.add(entry.id)
+            }
+        }
+        if (staleIds.isNotEmpty()) {
+            staleIds.toList().chunked(400).forEach { chunk ->
+                fileDao.deleteByIds(chunk)
+            }
+        }
+        toUpsert.size
+    }
+
+    suspend fun registerPublicFiles(
+        files: List<File>,
+        rootDir: File = StoragePermissionHelper.getPrimaryExternalStorageDir()
+    ): List<FileEntryEntity> = withContext(Dispatchers.IO) {
+        if (files.isEmpty()) return@withContext emptyList()
+        val rootCanonical = runCatching { rootDir.canonicalPath }.getOrElse { rootDir.absolutePath }
+        val existingById = fileDao.getAllNow().associateBy { it.id }
+        val toUpsert = LinkedHashMap<String, FileEntryEntity>()
+        val registeredFiles = mutableListOf<FileEntryEntity>()
+        val pathsToScan = mutableListOf<String>()
+
+        fun ensureAncestorFolder(dir: File): String? {
+            val dirCanonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            if (dirCanonical == rootCanonical || !dirCanonical.startsWith(rootCanonical)) return null
+            val parentId = dir.parentFile?.let { ensureAncestorFolder(it) }
+            val id = realEntryId(dir)
+            val entity = toUpsert[id] ?: existingById[id] ?: fileToEntity(dir, parentId = parentId, existing = null)
+            toUpsert[id] = entity
+            return id
+        }
+
+        files.forEach { file ->
+            if (!file.exists() || !file.isFile || isInsideVaultRoot(file.absolutePath)) return@forEach
+            val parentId = file.parentFile?.let { ensureAncestorFolder(it) }
+            val id = realEntryId(file)
+            val entity = fileToEntity(file, parentId = parentId, existing = existingById[id])
+            toUpsert[id] = entity
+            registeredFiles.add(entity)
+            pathsToScan.add(file.absolutePath)
+        }
+
+        if (toUpsert.isNotEmpty()) {
+            toUpsert.values.toList().chunked(400).forEach { chunk ->
+                fileDao.upsertAll(chunk)
+            }
+        }
+        scanPaths(pathsToScan)
+        registeredFiles
+    }
+
     suspend fun syncRealDirectory(folder: FileEntryEntity): Int = withContext(Dispatchers.IO) {
         if (!folder.isFolder || !folder.id.startsWith("real_")) return@withContext 0
         val dirPath = folder.diskPath ?: return@withContext 0
@@ -2701,19 +2973,40 @@ class FileService(
         val existingById = existingAll.associateBy { it.id }
         val toUpsert = LinkedHashMap<String, FileEntryEntity>()
         val seenIds = mutableSetOf<String>()
+        val isAndroidDir = dir.name.equals("Android", ignoreCase = true)
 
-        children
-            .filter { !it.name.startsWith(".") && !isInsideVaultRoot(it.absolutePath) }
-            .sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
-            .take(500)
-            .forEach { file ->
-                val id = realEntryId(file)
-                val entity = fileToEntity(file, parentId = folder.id, existing = existingById[id])
-                if (!entity.inVault && !entity.inTrash) {
-                    toUpsert[entity.id] = entity
-                    seenIds.add(entity.id)
-                }
+        // Single-pass stat caching eliminates O(N log N) FUSE syscalls during sort
+        val metas = ArrayList<CachedFileMeta>(children.size)
+        for (file in children) {
+            currentCoroutineContext().ensureActive()
+            val name = file.name
+            if (name.startsWith(".") || name.equals(".thumbnails", true)) continue
+            if (isAndroidDir && (name.equals("data", true) || name.equals("obb", true))) continue
+            if (isInsideVaultRoot(file.absolutePath)) continue
+            val isDir = file.isDirectory
+            val mod = file.lastModified()
+            val len = if (isDir) 0L else file.length().coerceAtLeast(0L)
+            metas.add(CachedFileMeta(file, isDir, mod, len))
+        }
+        metas.sortWith(compareByDescending<CachedFileMeta> { it.isDir }.thenByDescending { it.modifiedAt })
+
+        val limit = minOf(metas.size, 2_000)
+        for (i in 0 until limit) {
+            val m = metas[i]
+            val id = realEntryId(m.file)
+            val entity = fileToEntity(
+                file = m.file,
+                parentId = folder.id,
+                existing = existingById[id],
+                cachedIsDir = m.isDir,
+                cachedModifiedAt = m.modifiedAt,
+                cachedSize = m.sizeBytes
+            )
+            if (!entity.inVault && !entity.inTrash) {
+                toUpsert[entity.id] = entity
+                seenIds.add(entity.id)
             }
+        }
 
         if (toUpsert.isNotEmpty()) {
             toUpsert.values.toList().chunked(400).forEach { chunk ->
@@ -2763,13 +3056,23 @@ class FileService(
         toUpsert.size
     }
 
+    private data class CachedFileMeta(
+        val file: File,
+        val isDir: Boolean,
+        val modifiedAt: Long,
+        val sizeBytes: Long
+    )
+
     private fun fileToEntity(
         file: File,
         parentId: String?,
-        existing: FileEntryEntity?
+        existing: FileEntryEntity?,
+        cachedIsDir: Boolean? = null,
+        cachedModifiedAt: Long? = null,
+        cachedSize: Long? = null
     ): FileEntryEntity {
         val id = realEntryId(file)
-        val isDir = file.isDirectory
+        val isDir = cachedIsDir ?: file.isDirectory
         val name = file.name.ifBlank { file.absolutePath }
         val mime = if (isDir) "inode/directory" else guessMimeType(name)
         val category = if (isDir) {
@@ -2784,8 +3087,8 @@ class FileService(
         } else {
             detectCategory(name, mime, parentId)
         }
-        val modified = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
-        val size = if (isDir) 0L else file.length().coerceAtLeast(0L)
+        val modified = (cachedModifiedAt ?: file.lastModified()).takeIf { it > 0L } ?: System.currentTimeMillis()
+        val size = if (isDir) 0L else (cachedSize ?: file.length()).coerceAtLeast(0L)
         return FileEntryEntity(
             id = id,
             name = name,
@@ -2843,8 +3146,11 @@ class FileService(
         }
 
         val collected = LinkedHashMap<String, FileEntryEntity>(dbFiles.size + 128)
+        val primaryUserFolders = setOf("download", "downloads", "documents", "pictures", "dcim", "music")
+        val rootCanonicalPrefix = runCatching { rootDir.canonicalPath }.getOrElse { rootDir.absolutePath }
+            .trimEnd(File.separatorChar) + File.separatorChar
 
-        // 1. Include eligible real files already tracked in DB (app-private docs/notes/etc.)
+        // 1. Include eligible files tracked in DB (skip expensive FUSE re-stat for files inside primary folders scanned below)
         dbFiles.forEach { entry ->
             if (entry.isFolder || entry.inTrash || entry.inVault || entry.isHidden || entry.isDecoy) return@forEach
             if (isInsideVaultRoot(entry.diskPath)) return@forEach
@@ -2857,63 +3163,116 @@ class FileService(
 
             val path = entry.diskPath
             if (!path.isNullOrBlank()) {
-                val f = File(path)
-                if (!f.exists() || !f.isFile || f.isDirectory) return@forEach
-                val realMod = f.lastModified().takeIf { it > 0L } ?: entry.modifiedAt
-                val updated = if (realMod != entry.modifiedAt) entry.copy(modifiedAt = realMod) else entry
-                collected[f.absolutePath] = updated
+                val underPrimaryScan = path.startsWith(rootCanonicalPrefix) &&
+                    path.removePrefix(rootCanonicalPrefix).substringBefore(File.separatorChar).lowercase() in primaryUserFolders
+                if (underPrimaryScan) {
+                    collected[path] = entry
+                } else {
+                    val f = File(path)
+                    if (f.exists() && f.isFile) {
+                        collected[f.absolutePath] = entry
+                    }
+                }
             } else {
                 collected[entry.id] = entry
             }
         }
 
-        // 2. Recursively scan all readable real storage folders (excluding hidden dot dirs, vault & restricted Android/data, Android/obb)
+        // 2. Fast shallow single-pass scan of primary user folders only (Download, Documents, Pictures, DCIM, Music) + root files.
+        val maxSubDepthInsideUserFolder = 1 // e.g., DCIM/Camera, Download/MiGestor, Download/Proyectos
+        val maxFilesPerUserFolder = 350
         if (rootDir.exists() && rootDir.isDirectory && rootDir.canRead()) {
-            val rootCanonical = runCatching { rootDir.canonicalPath }.getOrElse { rootDir.absolutePath }
-            val visitedDirs = HashSet<String>(128)
-            val stack = ArrayDeque<Pair<File, Int>>()
-            stack.addLast(rootDir to 0)
+            val visitedDirs = HashSet<String>(32)
+            val rootChildren = rootDir.listFiles().orEmpty()
 
-            while (stack.isNotEmpty()) {
-                val (dir, depth) = stack.removeLast()
-                if (depth > 8) continue
+            suspend fun scanShallowUserDir(dir: File, depthInside: Int, budgetLeft: IntArray) {
+                if (depthInside > maxSubDepthInsideUserFolder || budgetLeft[0] <= 0) return
                 val dirCanonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
-                if (isInsideVaultRoot(dirCanonical)) continue
-                if (!visitedDirs.add(dirCanonical)) continue
+                if (isInsideVaultRoot(dirCanonical) || !visitedDirs.add(dirCanonical)) return
+                val children = dir.listFiles() ?: return
 
-                val children = dir.listFiles() ?: continue
+                // Single-pass stat caching: avoids O(N log N) FUSE lastModified()/isFile syscalls
+                val fileMetas = ArrayList<CachedFileMeta>(minOf(children.size, 512))
+                val subDirs = ArrayList<File>()
                 for (child in children) {
+                    currentCoroutineContext().ensureActive()
                     val name = child.name
-                    if (name.startsWith(".")) continue
-                    if (isInsideVaultRoot(child.absolutePath)) continue
-
+                    if (name.startsWith(".") || name.equals(".thumbnails", true) || isInsideVaultRoot(child.absolutePath)) continue
                     if (child.isDirectory) {
-                        val rel = dirCanonical.removePrefix(rootCanonical).trimStart(File.separatorChar)
-                        val isRestrictedAndroidSub = (rel.equals("Android", ignoreCase = true) &&
-                            (name.equals("data", ignoreCase = true) || name.equals("obb", ignoreCase = true)))
-                        if (isRestrictedAndroidSub) continue
+                        if (depthInside < maxSubDepthInsideUserFolder) subDirs.add(child)
+                    } else {
+                        val mod = child.lastModified()
+                        val len = child.length().coerceAtLeast(0L)
+                        fileMetas.add(CachedFileMeta(child, isDir = false, modifiedAt = mod, sizeBytes = len))
+                    }
+                }
+                fileMetas.sortByDescending { it.modifiedAt }
 
-                        val dirEntity = byDiskPath[child.absolutePath] ?: byId[realEntryId(child)]
-                        if (dirEntity != null &&
-                            (dirEntity.inTrash || dirEntity.inVault || dirEntity.isHidden || dirEntity.isLocked || dirEntity.isDecoy || hasBlockedAncestor(dirEntity))
-                        ) {
-                            continue
-                        }
-                        if (child.canRead()) {
-                            stack.addLast(child to (depth + 1))
-                        }
-                    } else if (child.isFile) {
-                        val existing = byDiskPath[child.absolutePath] ?: byId[realEntryId(child)]
-                        if (existing != null) {
-                            if (existing.isFolder || existing.inTrash || existing.inVault || existing.isHidden || existing.isDecoy || hasBlockedAncestor(existing)) {
-                                continue
-                            }
-                        }
-                        val parentEntityId = existing?.parentId ?: (byDiskPath[dir.absolutePath]?.id ?: realEntryId(dir))
-                        val entity = fileToEntity(child, parentId = parentEntityId, existing = existing)
-                        if (!entity.isFolder && !entity.inTrash && !entity.inVault && !entity.isHidden && !entity.isDecoy) {
-                            collected[child.absolutePath] = entity
-                        }
+                for (m in fileMetas) {
+                    if (budgetLeft[0] <= 0) break
+                    val existing = byDiskPath[m.file.absolutePath] ?: byId[realEntryId(m.file)]
+                    if (existing != null &&
+                        (existing.isFolder || existing.inTrash || existing.inVault || existing.isHidden || existing.isDecoy || hasBlockedAncestor(existing))
+                    ) {
+                        continue
+                    }
+                    val parentEntityId = existing?.parentId ?: (byDiskPath[dir.absolutePath]?.id ?: realEntryId(dir))
+                    val entity = fileToEntity(
+                        file = m.file,
+                        parentId = parentEntityId,
+                        existing = existing,
+                        cachedIsDir = false,
+                        cachedModifiedAt = m.modifiedAt,
+                        cachedSize = m.sizeBytes
+                    )
+                    if (!entity.isFolder && !entity.inTrash && !entity.inVault && !entity.isHidden && !entity.isDecoy) {
+                        collected[m.file.absolutePath] = entity
+                        budgetLeft[0]--
+                    }
+                }
+
+                for (sub in subDirs) {
+                    if (budgetLeft[0] <= 0) break
+                    currentCoroutineContext().ensureActive()
+                    val dirEntity = byDiskPath[sub.absolutePath] ?: byId[realEntryId(sub)]
+                    val blocked = dirEntity != null &&
+                        (dirEntity.inTrash || dirEntity.inVault || dirEntity.isHidden || dirEntity.isLocked || dirEntity.isDecoy || hasBlockedAncestor(dirEntity))
+                    if (!blocked && sub.canRead()) {
+                        scanShallowUserDir(sub, depthInside + 1, budgetLeft)
+                    }
+                }
+            }
+
+            for (child in rootChildren) {
+                currentCoroutineContext().ensureActive()
+                val name = child.name
+                if (name.startsWith(".") || name.equals(".thumbnails", true) || isInsideVaultRoot(child.absolutePath)) continue
+                if (child.isFile) {
+                    val existing = byDiskPath[child.absolutePath] ?: byId[realEntryId(child)]
+                    if (existing != null &&
+                        (existing.isFolder || existing.inTrash || existing.inVault || existing.isHidden || existing.isDecoy || hasBlockedAncestor(existing))
+                    ) {
+                        continue
+                    }
+                    val mod = child.lastModified()
+                    val len = child.length().coerceAtLeast(0L)
+                    val entity = fileToEntity(
+                        file = child,
+                        parentId = null,
+                        existing = existing,
+                        cachedIsDir = false,
+                        cachedModifiedAt = mod,
+                        cachedSize = len
+                    )
+                    if (!entity.isFolder && !entity.inTrash && !entity.inVault && !entity.isHidden && !entity.isDecoy) {
+                        collected[child.absolutePath] = entity
+                    }
+                } else if (child.isDirectory && name.lowercase() in primaryUserFolders && child.canRead()) {
+                    val dirEntity = byDiskPath[child.absolutePath] ?: byId[realEntryId(child)]
+                    val blocked = dirEntity != null &&
+                        (dirEntity.inTrash || dirEntity.inVault || dirEntity.isHidden || dirEntity.isLocked || dirEntity.isDecoy || hasBlockedAncestor(dirEntity))
+                    if (!blocked) {
+                        scanShallowUserDir(child, depthInside = 0, budgetLeft = intArrayOf(maxFilesPerUserFolder))
                     }
                 }
             }
@@ -2927,4 +3286,21 @@ class FileService(
 
     private fun sanitizeFilename(name: String): String =
         name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
+
+    private fun sanitizeFilenameKeepSpaces(name: String): String =
+        File(name).name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "archivo_${System.currentTimeMillis()}" }
+
+    private fun uniquePublicFile(dir: File, fileName: String): File {
+        var candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val dot = fileName.lastIndexOf('.')
+        val stem = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        var i = 1
+        while (candidate.exists() && i < 999) {
+            candidate = File(dir, "$stem ($i)$ext")
+            i++
+        }
+        return candidate
+    }
 }

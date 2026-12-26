@@ -1,6 +1,7 @@
 package com.example.services
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -64,7 +65,8 @@ data class DirectTransferState(
     val totalBytes: Long = 0L,
     val statusText: String = "",
     val lastCompletedMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val needsAllFilesPermission: Boolean = false
 )
 
 /**
@@ -102,19 +104,32 @@ class DirectTransferService(
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
 
+    private var onFilesReceivedListener: ((savedFiles: List<File>, senderName: String) -> Unit)? = onFilesReceived
+
+    fun setOnFilesReceivedListener(listener: (savedFiles: List<File>, senderName: String) -> Unit) {
+        onFilesReceivedListener = listener
+    }
+
     fun start(scope: CoroutineScope, initialMode: DirectRadarMode) {
         stop()
         acquireMulticastLock()
         val ip = findLocalIpv4Address()
+        val missingAllFilesPerm = initialMode == DirectRadarMode.RECEIVE &&
+            StoragePermissionHelper.isAndroid11OrAbove() &&
+            !StoragePermissionHelper.hasAllFilesAccess(context)
         _state.value = DirectTransferState(
             isActive = true,
             mode = initialMode,
             deviceName = deviceDisplayName,
             localIp = ip,
-            statusText = if (initialMode == DirectRadarMode.SEND) {
-                "Buscando dispositivos con MiGestor en la red..."
-            } else {
-                "Visible para recibir en Download/MiGestor"
+            needsAllFilesPermission = missingAllFilesPerm,
+            errorMessage = if (missingAllFilesPerm) {
+                "Se requiere Acceso a todos los archivos para guardar en Download/MiGestor"
+            } else null,
+            statusText = when {
+                initialMode == DirectRadarMode.SEND -> "Buscando dispositivos con MiGestor en la red..."
+                missingAllFilesPerm -> "Concede Acceso a todos los archivos para recibir en Download/MiGestor"
+                else -> "Visible para recibir en Download/MiGestor"
             }
         )
         if (initialMode == DirectRadarMode.SEND) {
@@ -156,7 +171,7 @@ class DirectTransferService(
     }
 
     fun clearFeedback() {
-        _state.update { it.copy(lastCompletedMessage = null, errorMessage = null) }
+        _state.update { it.copy(lastCompletedMessage = null, errorMessage = null, needsAllFilesPermission = false) }
     }
 
     fun sendFilesToPeer(
@@ -420,8 +435,21 @@ class DirectTransferService(
                         }
                     }
                     fos.flush()
+                    runCatching { fos.fd.sync() }
                 }
                 savedFiles.add(targetFile)
+            }
+
+            // Immediately index received files in Android MediaStore
+            if (savedFiles.isNotEmpty()) {
+                runCatching {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        savedFiles.map { it.absolutePath }.toTypedArray(),
+                        null,
+                        null
+                    )
+                }
             }
 
             out.writeUTF("OK")
@@ -437,7 +465,8 @@ class DirectTransferService(
                     isTransferring = false,
                     transferProgress = 1f,
                     lastCompletedMessage = msg,
-                    statusText = msg
+                    statusText = msg,
+                    needsAllFilesPermission = false
                 )
             }
             AppNotificationHelper.vibrateShort(context)
@@ -447,7 +476,17 @@ class DirectTransferService(
                 title = "Archivos recibidos",
                 body = msg
             )
-            onFilesReceived(savedFiles, senderName)
+            onFilesReceivedListener?.invoke(savedFiles, senderName)
+        } catch (pe: AllFilesAccessRequiredException) {
+            _state.update {
+                it.copy(
+                    isTransferring = false,
+                    transferProgress = 0f,
+                    needsAllFilesPermission = true,
+                    errorMessage = "Se requiere Acceso a todos los archivos para guardar en Download/MiGestor",
+                    statusText = "Permiso requerido para guardar archivos recibidos"
+                )
+            }
         } catch (e: Exception) {
             val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
             _state.update {
@@ -670,16 +709,20 @@ class DirectTransferService(
     }
 
     private fun resolveDownloadsMiGestorDir(): File {
+        if (StoragePermissionHelper.isAndroid11OrAbove() && !StoragePermissionHelper.hasAllFilesAccess(context)) {
+            throw AllFilesAccessRequiredException()
+        }
         val publicDownloads = runCatching {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        }.getOrNull()
-        val candidate = if (publicDownloads != null) File(publicDownloads, "MiGestor") else null
-        if (candidate != null && (candidate.exists() || candidate.mkdirs()) && candidate.canWrite()) {
-            return candidate
+        }.getOrNull() ?: throw java.io.IOException("No se encontró la carpeta pública Descargas")
+        val candidate = File(publicDownloads, "MiGestor")
+        if (!candidate.exists() && !candidate.mkdirs()) {
+            throw java.io.IOException("No se pudo crear ${candidate.absolutePath}. Verifica el permiso de almacenamiento.")
         }
-        val appFallback = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "MiGestor")
-        appFallback.mkdirs()
-        return appFallback
+        if (!candidate.canWrite()) {
+            throw java.io.IOException("Sin permiso de escritura en ${candidate.absolutePath}")
+        }
+        return candidate
     }
 
     private fun sanitizeFileName(raw: String): String {

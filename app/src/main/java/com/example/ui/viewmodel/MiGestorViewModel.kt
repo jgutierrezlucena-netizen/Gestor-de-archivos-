@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 enum class MainTab(val route: String, val label: String) {
@@ -183,7 +184,7 @@ class MiGestorViewModel(
     )
 
     val recentRealFiles: StateFlow<List<FileEntryEntity>> = allFiles
-        .map { filterRecentRealFiles(it, verifyOnDisk = true, limit = Int.MAX_VALUE) }
+        .map { filterRecentRealFiles(it, verifyOnDisk = false, limit = Int.MAX_VALUE) }
         .flowOn(Dispatchers.IO)
         .stateIn(
             scope = viewModelScope,
@@ -214,8 +215,14 @@ class MiGestorViewModel(
     private var pendingAuthCallback: (() -> Unit)? = null
     private var extractionJob: Job? = null
     private var refreshJob: Job? = null
+    private var activeRefreshIsSilent: Boolean = true
+    private var recentScanJob: Job? = null
+    private var refreshGeneration: Long = 0L
 
     init {
+        directTransferService?.setOnFilesReceivedListener { savedFiles, senderName ->
+            onDirectFilesReceived(savedFiles, senderName)
+        }
         viewModelScope.launch {
             fileService.ensureSeeded()
             val settings = authService.getCurrentSettings()
@@ -282,41 +289,133 @@ class MiGestorViewModel(
         refreshAllData(silent = true)
     }
 
+    private fun onDirectFilesReceived(savedFiles: List<File>, senderName: String) {
+        if (savedFiles.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val registered = fileService.registerPublicFiles(savedFiles)
+                if (registered.isNotEmpty()) {
+                    // Immediately update Recent Files state with fresh entries (newest first)
+                    val merged = (_fullRecentFiles.value + registered)
+                        .distinctBy { it.diskPath ?: it.id }
+                    _fullRecentFiles.value = FileSortUtil.sortRecentFilesNewestFirst(merged)
+                }
+                // Refresh current Explorer directory if user is viewing Download / MiGestor
+                val currentFolderId = _uiState.value.explorerFolderId
+                val currentFolder = currentFolderId?.let { id -> allFiles.value.firstOrNull { it.id == id } }
+                if (currentFolder != null && currentFolder.id.startsWith("real_")) {
+                    withTimeoutOrNull(4_000L) {
+                        fileService.syncRealDirectory(currentFolder)
+                    }
+                }
+                val stats = fileService.getStorageStats()
+                val msg = if (savedFiles.size == 1) {
+                    "Guardado «${savedFiles.first().name}» en Download/MiGestor"
+                } else {
+                    "Guardados ${savedFiles.size} archivos de $senderName en Download/MiGestor"
+                }
+                _uiState.update {
+                    it.copy(
+                        storageStats = stats,
+                        isUsingRealStorage = true,
+                        statusMessage = msg
+                    )
+                }
+            } catch (e: Exception) {
+                handleStorageOperationError(e, "No se pudieron registrar los archivos recibidos")
+            }
+        }
+    }
+
     fun refreshAllData(silent: Boolean = false) {
-        if (refreshJob?.isActive == true) return
+        // Never let a background silent observer cancel an active user pull-to-refresh
+        if (silent && !activeRefreshIsSilent && refreshJob?.isActive == true) {
+            return
+        }
+        // Cancel any previous refresh so pulling again restarts immediately and never stalls
+        refreshJob?.cancel()
+        val myGeneration = ++refreshGeneration
+        activeRefreshIsSilent = silent
+        val currentState = _uiState.value
+        val inExplorerOnly = currentState.currentTab == MainTab.EXPLORAR && !currentState.showRecentFilesScreen
+
+        if (!silent && inExplorerOnly && !currentState.hasAllFilesAccess) {
+            _uiState.update {
+                it.copy(
+                    isRefreshing = false,
+                    statusMessage = "Se requiere Acceso a todos los archivos",
+                    openAllFilesAccessEvent = it.openAllFilesAccessEvent + 1
+                )
+            }
+            return
+        }
+
         refreshJob = viewModelScope.launch {
             val startedAt = System.currentTimeMillis()
             if (!silent) {
                 _uiState.update { it.copy(isRefreshing = true) }
             }
-            _isScanningRecentFiles.value = true
+            if (!inExplorerOnly) {
+                _isScanningRecentFiles.value = true
+            }
             try {
-                if (_uiState.value.hasAllFilesAccess) {
-                    val syncedRoot = fileService.syncRealDeviceStorage()
-                    if (syncedRoot > 0 && !_uiState.value.isUsingRealStorage) {
-                        _uiState.update { it.copy(isUsingRealStorage = true) }
+                val timedResult = withTimeoutOrNull(4_500L) {
+                    if (inExplorerOnly) {
+                        // Fast path: reload ONLY the currently open directory (never recursive phone scan)
+                        val folderId = _uiState.value.explorerFolderId
+                        val currentFolder = folderId?.let { id ->
+                            allFiles.value.firstOrNull { it.id == id }
+                        }
+                        if (currentFolder != null && currentFolder.id.startsWith("real_")) {
+                            fileService.syncRealDirectory(currentFolder)
+                        } else if (_uiState.value.hasAllFilesAccess && folderId == null) {
+                            val rootCount = fileService.syncRealRootOnly()
+                            if (rootCount > 0 && !_uiState.value.isUsingRealStorage) {
+                                _uiState.update { it.copy(isUsingRealStorage = true) }
+                            }
+                        }
+                        val stats = fileService.getStorageStats()
+                        _uiState.update { it.copy(storageStats = stats) }
+                    } else {
+                        // Inicio / Archivos recientes: shallow scan of main user folders only
+                        if (_uiState.value.hasAllFilesAccess && !_uiState.value.isUsingRealStorage) {
+                            val rootCount = fileService.syncRealRootOnly()
+                            if (rootCount > 0) {
+                                _uiState.update { it.copy(isUsingRealStorage = true) }
+                            }
+                        }
+                        val scanned = fileService.scanAllRecentRealFiles(allFiles.value)
+                        _fullRecentFiles.value = scanned
+                        val stats = fileService.getStorageStats()
+                        _uiState.update { it.copy(storageStats = stats) }
+                        refreshExternalStorages()
                     }
-                    val currentFolderId = _uiState.value.explorerFolderId
-                    val currentFolder = currentFolderId?.let { id ->
-                        allFiles.value.firstOrNull { it.id == id }
-                    }
-                    if (currentFolder != null && currentFolder.id.startsWith("real_")) {
-                        fileService.syncRealDirectory(currentFolder)
+                    true
+                }
+                if (timedResult == null && !silent && myGeneration == refreshGeneration) {
+                    _uiState.update {
+                        it.copy(statusMessage = "Actualización finalizada parcialmente por tiempo de espera")
                     }
                 }
-                val latestDbFiles = allFiles.value
-                val scanned = fileService.scanAllRecentRealFiles(latestDbFiles)
-                _fullRecentFiles.value = scanned
-                val stats = fileService.getStorageStats()
-                _uiState.update { it.copy(storageStats = stats) }
-                refreshExternalStorages()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                if (!silent && myGeneration == refreshGeneration) {
+                    handleStorageOperationError(e, "No se pudo actualizar la carpeta actual")
+                }
             } finally {
-                if (!silent) {
-                    val elapsed = System.currentTimeMillis() - startedAt
-                    if (elapsed < 350L) delay(350L - elapsed)
-                    _uiState.update { it.copy(isRefreshing = false) }
+                if (myGeneration == refreshGeneration) {
+                    if (!silent) {
+                        val elapsed = System.currentTimeMillis() - startedAt
+                        if (elapsed < 220L) {
+                            runCatching { delay(220L - elapsed) }
+                        }
+                        _uiState.update { it.copy(isRefreshing = false) }
+                    }
+                    if (!inExplorerOnly) {
+                        _isScanningRecentFiles.value = false
+                    }
                 }
-                _isScanningRecentFiles.value = false
             }
         }
     }
@@ -1666,10 +1765,14 @@ class MiGestorViewModel(
                     customTargetInVault = customInVault,
                     selectedPaths = selectedPaths,
                     password = password,
+                    archiveEntryFallback = entry,
                     onProgress = { p -> _uiState.update { it.copy(archiveProgress = p) } }
                 )
                 refreshCurrentExplorerDirectory()
                 refreshStorageStats()
+                if (res.isSuccess) {
+                    refreshAllRecentFiles()
+                }
                 _uiState.update { state ->
                     res.fold(
                         onSuccess = { extractRes ->
@@ -1816,11 +1919,18 @@ class MiGestorViewModel(
     }
 
     fun refreshAllRecentFiles() {
-        viewModelScope.launch {
+        recentScanJob?.cancel()
+        recentScanJob = viewModelScope.launch {
             _isScanningRecentFiles.value = true
             try {
-                val scanned = fileService.scanAllRecentRealFiles(allFiles.value)
-                _fullRecentFiles.value = scanned
+                withTimeoutOrNull(4_500L) {
+                    val scanned = fileService.scanAllRecentRealFiles(allFiles.value)
+                    _fullRecentFiles.value = scanned
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep previously loaded items on transient read error
             } finally {
                 _isScanningRecentFiles.value = false
             }
