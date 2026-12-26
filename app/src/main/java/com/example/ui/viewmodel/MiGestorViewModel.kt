@@ -41,6 +41,7 @@ import com.example.services.StorageStats
 import com.example.services.UpdateService
 import com.example.services.WifiServerState
 import com.example.services.WifiTransferService
+import com.example.ui.util.FileSortUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -136,6 +137,7 @@ data class MiGestorUiState(
     val showNetworkModal: Boolean = false,
     val showAllToolsModal: Boolean = false,
     val showRecentFilesScreen: Boolean = false,
+    val isRefreshing: Boolean = false,
     val storageStats: StorageStats = StorageStats(0L, 0L, 1L, 0L),
     val updateInfo: UpdateReleaseInfo? = null,
     val updateError: String? = null,
@@ -211,6 +213,7 @@ class MiGestorViewModel(
 
     private var pendingAuthCallback: (() -> Unit)? = null
     private var extractionJob: Job? = null
+    private var refreshJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -226,7 +229,9 @@ class MiGestorViewModel(
                     isInitialized = true,
                     isAppUnlocked = startUnlocked,
                     isVaultUnlocked = !settings.protectVault || !settings.hasCredentialConfigured,
-                    isTrashUnlocked = !settings.protectTrash || !settings.hasCredentialConfigured
+                    isTrashUnlocked = !settings.protectTrash || !settings.hasCredentialConfigured,
+                    sortField = settings.sortField,
+                    sortAscending = settings.sortAscending
                 )
             }
             checkForUpdates(silent = true)
@@ -269,6 +274,50 @@ class MiGestorViewModel(
             fileService.syncRealDirectory(currentExplorerFolder)
         } else if (_uiState.value.isUsingRealStorage && currentFolderId == null) {
             fileService.syncRealDeviceStorage()
+        }
+    }
+
+    fun onAppResumed() {
+        if (!_uiState.value.isInitialized) return
+        refreshAllData(silent = true)
+    }
+
+    fun refreshAllData(silent: Boolean = false) {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
+            if (!silent) {
+                _uiState.update { it.copy(isRefreshing = true) }
+            }
+            _isScanningRecentFiles.value = true
+            try {
+                if (_uiState.value.hasAllFilesAccess) {
+                    val syncedRoot = fileService.syncRealDeviceStorage()
+                    if (syncedRoot > 0 && !_uiState.value.isUsingRealStorage) {
+                        _uiState.update { it.copy(isUsingRealStorage = true) }
+                    }
+                    val currentFolderId = _uiState.value.explorerFolderId
+                    val currentFolder = currentFolderId?.let { id ->
+                        allFiles.value.firstOrNull { it.id == id }
+                    }
+                    if (currentFolder != null && currentFolder.id.startsWith("real_")) {
+                        fileService.syncRealDirectory(currentFolder)
+                    }
+                }
+                val latestDbFiles = allFiles.value
+                val scanned = fileService.scanAllRecentRealFiles(latestDbFiles)
+                _fullRecentFiles.value = scanned
+                val stats = fileService.getStorageStats()
+                _uiState.update { it.copy(storageStats = stats) }
+                refreshExternalStorages()
+            } finally {
+                if (!silent) {
+                    val elapsed = System.currentTimeMillis() - startedAt
+                    if (elapsed < 350L) delay(350L - elapsed)
+                    _uiState.update { it.copy(isRefreshing = false) }
+                }
+                _isScanningRecentFiles.value = false
+            }
         }
     }
 
@@ -835,14 +884,26 @@ class MiGestorViewModel(
     }
 
     fun setSort(field: SortField) {
+        var savedField = SortField.DEFAULT
+        var savedAscending = true
         _uiState.update { state ->
-            if (field == SortField.DEFAULT) {
-                state.copy(sortField = SortField.DEFAULT, sortAscending = true)
+            val next = if (field == SortField.DEFAULT) {
+                SortField.DEFAULT to true
             } else if (state.sortField == field) {
-                state.copy(sortAscending = !state.sortAscending)
+                field to !state.sortAscending
             } else {
-                state.copy(sortField = field, sortAscending = true)
+                val defaultAsc = when (field) {
+                    SortField.DATE, SortField.SIZE -> false // Newest / largest first by default
+                    SortField.DEFAULT, SortField.NAME, SortField.TYPE -> true
+                }
+                field to defaultAsc
             }
+            savedField = next.first
+            savedAscending = next.second
+            state.copy(sortField = savedField, sortAscending = savedAscending)
+        }
+        viewModelScope.launch {
+            authService.setSortPreference(savedField, savedAscending)
         }
     }
 
@@ -2188,7 +2249,8 @@ class MiGestorViewModel(
             }
         }
 
-        return sortEntries(filtered, sortField, ascending)
+        val folderSizes = if (sortField == SortField.SIZE) FileSortUtil.computeFolderSizeMap(all) else emptyMap()
+        return sortEntries(filtered, sortField, ascending, folderSizes)
     }
 
     fun getVaultItems(
@@ -2218,7 +2280,8 @@ class MiGestorViewModel(
                 item.isDecoy == isDecoyMode &&
                 item.parentId == vaultFolderId
         }
-        return sortEntries(items, sortField, ascending)
+        val folderSizes = if (sortField == SortField.SIZE) FileSortUtil.computeFolderSizeMap(all) else emptyMap()
+        return sortEntries(items, sortField, ascending, folderSizes)
     }
 
     fun getHiddenFolders(all: List<FileEntryEntity>, isDecoyMode: Boolean): List<FileEntryEntity> {
@@ -2275,7 +2338,10 @@ class MiGestorViewModel(
                 cur = p.parentId
             }
             true
-        }.sortedByDescending { it.modifiedAt }
+        }.sortedWith { a, b ->
+            val dateCmp = b.modifiedAt.compareTo(a.modifiedAt)
+            if (dateCmp != 0) dateCmp else FileSortUtil.compareNamesEsNatural(a.name, b.name)
+        }
     }
 
     fun getRecentUnlockedFiles(all: List<FileEntryEntity>): List<FileEntryEntity> {
@@ -2293,45 +2359,26 @@ class MiGestorViewModel(
 
     fun getAllArchiveFiles(all: List<FileEntryEntity>): List<FileEntryEntity> =
         all.filter { !it.isFolder && !it.inTrash && !it.inVault && !it.isHidden && !it.isDecoy && ArchiveService.isArchiveFilename(it.name) }
-            .sortedByDescending { it.modifiedAt }
+            .sortedWith { a, b ->
+                val dateCmp = b.modifiedAt.compareTo(a.modifiedAt)
+                if (dateCmp != 0) dateCmp else FileSortUtil.compareNamesEsNatural(a.name, b.name)
+            }
 
     private fun sortEntries(
         items: List<FileEntryEntity>,
         field: SortField,
-        ascending: Boolean
-    ): List<FileEntryEntity> {
-        if (field == SortField.DEFAULT) {
-            return sortExplorerDefault(items)
-        }
-        val comparator = when (field) {
-            SortField.DEFAULT -> compareBy<FileEntryEntity> { it.name.lowercase() }
-            SortField.NAME -> compareBy<FileEntryEntity> { it.name.lowercase() }
-            SortField.DATE -> compareBy<FileEntryEntity> { it.modifiedAt }
-            SortField.SIZE -> compareBy<FileEntryEntity> { it.sizeBytes }
-            SortField.TYPE -> compareBy<FileEntryEntity> { it.category }.thenBy { it.name.lowercase() }
-        }
-        val folders = items.filter { it.isFolder }.let {
-            if (ascending) it.sortedWith(comparator) else it.sortedWith(comparator.reversed())
-        }
-        val files = items.filter { !it.isFolder }.let {
-            if (ascending) it.sortedWith(comparator) else it.sortedWith(comparator.reversed())
-        }
-        return folders + files
-    }
+        ascending: Boolean,
+        folderSizes: Map<String, Long> = emptyMap()
+    ): List<FileEntryEntity> = FileSortUtil.sortEntries(items, field, ascending, folderSizes)
 
     companion object {
         /**
          * Default real ordering across Explorer and subfolders:
-         * Folders first alphabetically A-Z (case-insensitive),
+         * Folders first alphabetically A-Z (Spanish natural order),
          * then files ordered by modifiedAt descending (newest first).
          */
-        fun sortExplorerDefault(items: List<FileEntryEntity>): List<FileEntryEntity> {
-            val folders = items.filter { it.isFolder }
-                .sortedBy { it.name.lowercase() }
-            val files = items.filter { !it.isFolder }
-                .sortedWith(compareByDescending<FileEntryEntity> { it.modifiedAt }.thenBy { it.name.lowercase() })
-            return folders + files
-        }
+        fun sortExplorerDefault(items: List<FileEntryEntity>): List<FileEntryEntity> =
+            FileSortUtil.sortExplorerDefault(items)
 
         fun isRealRecentFile(entry: FileEntryEntity, verifyOnDisk: Boolean = true): Boolean {
             if (entry.isFolder || entry.inTrash || entry.inVault || entry.isHidden || entry.isDecoy) return false

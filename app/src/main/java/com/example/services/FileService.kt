@@ -2603,87 +2603,161 @@ class FileService(
             .filter { !it.name.startsWith(".") }
             .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
 
+        val quickIndexRootIds = mutableSetOf<String>()
         for (file in visibleRootChildren) {
+            if (isInsideVaultRoot(file.absolutePath)) continue
             val entity = fileToEntity(file, parentId = null, existing = existingById[realEntryId(file)])
-            toUpsert.add(entity)
-            seenIds.add(entity.id)
+            if (!entity.inVault && !entity.inTrash) {
+                toUpsert.add(entity)
+                seenIds.add(entity.id)
+            }
 
             if (file.isDirectory && file.canRead() && file.name.lowercase() in quickIndexFolders) {
+                quickIndexRootIds.add(entity.id)
                 val subFiles = file.listFiles()
-                    ?.filter { !it.name.startsWith(".") }
-                    ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
-                    ?.take(150)
+                    ?.filter { !it.name.startsWith(".") && !isInsideVaultRoot(it.absolutePath) }
+                    ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
+                    ?.take(250)
                     .orEmpty()
                 for (sub in subFiles) {
                     val subEntity = fileToEntity(sub, parentId = entity.id, existing = existingById[realEntryId(sub)])
-                    toUpsert.add(subEntity)
-                    seenIds.add(subEntity.id)
+                    if (!subEntity.inVault && !subEntity.inTrash) {
+                        toUpsert.add(subEntity)
+                        seenIds.add(subEntity.id)
+                    }
                 }
             }
         }
 
-        if (toUpsert.isNotEmpty()) {
-            toUpsert.chunked(400).forEach { chunk ->
+        val dedupedUpsert = LinkedHashMap<String, FileEntryEntity>(toUpsert.size)
+        for (item in toUpsert) {
+            dedupedUpsert[item.id] = item
+        }
+        if (dedupedUpsert.isNotEmpty()) {
+            dedupedUpsert.values.toList().chunked(400).forEach { chunk ->
                 fileDao.upsertAll(chunk)
             }
         }
 
-        // Prune deleted root-level real entries
-        val staleRootIds = allExisting.filter { entry ->
+        // Prune deleted root-level & quick-index real entries AND any duplicate non-canonical rows pointing to the same diskPath
+        val staleIds = mutableSetOf<String>()
+        val syncedCanonicalPaths = dedupedUpsert.values.mapNotNull { it.diskPath }.map { p ->
+            runCatching { File(p).canonicalPath }.getOrElse { p }
+        }.toSet()
+        val latestEntries = allExisting.filter { entry ->
             entry.id.startsWith("real_") &&
-                entry.parentId == null &&
                 !entry.inTrash &&
                 !entry.inVault &&
-                entry.id !in seenIds &&
-                entry.diskPath != null &&
-                !File(entry.diskPath).exists()
-        }.map { it.id }
-        if (staleRootIds.isNotEmpty()) {
-            fileDao.deleteByIds(staleRootIds)
+                entry.diskPath != null
+        }
+        latestEntries.forEach { entry ->
+            val path = entry.diskPath ?: return@forEach
+            val inSyncedScope = entry.parentId == null || entry.parentId in quickIndexRootIds
+            if (inSyncedScope && entry.id !in seenIds && !File(path).exists()) {
+                staleIds.add(entry.id)
+            }
+        }
+        // Deduplicate by canonical path across ALL non-vault/non-trash/non-decoy rows (including freshly upserted & legacy IDs)
+        val candidateById = LinkedHashMap<String, FileEntryEntity>()
+        allExisting.forEach { entry ->
+            if (!entry.inTrash && !entry.inVault && !entry.isDecoy && entry.diskPath != null && entry.id !in staleIds) {
+                candidateById[entry.id] = entry
+            }
+        }
+        dedupedUpsert.values.forEach { candidateById[it.id] = it }
+        candidateById.values
+            .groupBy { entry ->
+                runCatching { File(entry.diskPath!!).canonicalPath }.getOrElse { entry.diskPath!! }
+            }
+            .forEach { (canonicalPath, group) ->
+                if (group.size > 1 && (canonicalPath in syncedCanonicalPaths || group.any { it.id.startsWith("real_") })) {
+                    val canonicalId = realEntryId(File(canonicalPath))
+                    val keeper = group.firstOrNull { it.id == canonicalId }
+                        ?: group.firstOrNull { it.id.startsWith("real_") }
+                        ?: group.maxByOrNull { it.modifiedAt }!!
+                    group.forEach { candidate ->
+                        if (candidate.id != keeper.id) staleIds.add(candidate.id)
+                    }
+                }
+            }
+        if (staleIds.isNotEmpty()) {
+            staleIds.toList().chunked(400).forEach { chunk ->
+                fileDao.deleteByIds(chunk)
+            }
         }
 
-        toUpsert.size
+        dedupedUpsert.size
     }
 
     suspend fun syncRealDirectory(folder: FileEntryEntity): Int = withContext(Dispatchers.IO) {
         if (!folder.isFolder || !folder.id.startsWith("real_")) return@withContext 0
         val dirPath = folder.diskPath ?: return@withContext 0
+        if (isInsideVaultRoot(dirPath)) return@withContext 0
         val dir = File(dirPath)
         if (!dir.exists() || !dir.isDirectory || !dir.canRead()) return@withContext 0
         val children = dir.listFiles() ?: return@withContext 0
 
-        val existingById = fileDao.getAllNow().associateBy { it.id }
-        val toUpsert = mutableListOf<FileEntryEntity>()
+        val existingAll = fileDao.getAllNow()
+        val existingById = existingAll.associateBy { it.id }
+        val toUpsert = LinkedHashMap<String, FileEntryEntity>()
         val seenIds = mutableSetOf<String>()
 
         children
-            .filter { !it.name.startsWith(".") }
-            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
-            .take(400)
+            .filter { !it.name.startsWith(".") && !isInsideVaultRoot(it.absolutePath) }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
+            .take(500)
             .forEach { file ->
                 val id = realEntryId(file)
                 val entity = fileToEntity(file, parentId = folder.id, existing = existingById[id])
-                toUpsert.add(entity)
-                seenIds.add(entity.id)
+                if (!entity.inVault && !entity.inTrash) {
+                    toUpsert[entity.id] = entity
+                    seenIds.add(entity.id)
+                }
             }
 
         if (toUpsert.isNotEmpty()) {
-            toUpsert.chunked(400).forEach { chunk ->
+            toUpsert.values.toList().chunked(400).forEach { chunk ->
                 fileDao.upsertAll(chunk)
             }
         }
 
-        val staleChildIds = existingById.values.filter { entry ->
+        val staleChildIds = mutableSetOf<String>()
+        val folderChildren = existingAll.filter { entry ->
             entry.id.startsWith("real_") &&
                 entry.parentId == folder.id &&
                 !entry.inTrash &&
                 !entry.inVault &&
-                entry.id !in seenIds &&
-                entry.diskPath != null &&
-                !File(entry.diskPath).exists()
-        }.map { it.id }
+                entry.diskPath != null
+        }
+        folderChildren.forEach { entry ->
+            if (entry.id !in seenIds && !File(entry.diskPath!!).exists()) {
+                staleChildIds.add(entry.id)
+            }
+        }
+        val childCandidates = LinkedHashMap<String, FileEntryEntity>()
+        existingAll.forEach { entry ->
+            if (!entry.inTrash && !entry.inVault && !entry.isDecoy && entry.parentId == folder.id && entry.diskPath != null && entry.id !in staleChildIds) {
+                childCandidates[entry.id] = entry
+            }
+        }
+        toUpsert.values.forEach { childCandidates[it.id] = it }
+        childCandidates.values
+            .groupBy { entry -> runCatching { File(entry.diskPath!!).canonicalPath }.getOrElse { entry.diskPath!! } }
+            .forEach { (canonicalPath, group) ->
+                if (group.size > 1) {
+                    val canonicalId = realEntryId(File(canonicalPath))
+                    val keeper = group.firstOrNull { it.id == canonicalId }
+                        ?: group.firstOrNull { it.id.startsWith("real_") }
+                        ?: group.maxByOrNull { it.modifiedAt }!!
+                    group.forEach { candidate ->
+                        if (candidate.id != keeper.id) staleChildIds.add(candidate.id)
+                    }
+                }
+            }
         if (staleChildIds.isNotEmpty()) {
-            fileDao.deleteByIds(staleChildIds)
+            staleChildIds.toList().chunked(400).forEach { chunk ->
+                fileDao.deleteByIds(chunk)
+            }
         }
 
         toUpsert.size
@@ -2845,10 +2919,7 @@ class FileService(
             }
         }
 
-        collected.values.sortedWith(
-            compareByDescending<FileEntryEntity> { it.modifiedAt }
-                .thenBy { it.name.lowercase() }
-        )
+        com.example.ui.util.FileSortUtil.sortRecentFilesNewestFirst(collected.values.toList())
     }
 
     private fun realEntryId(file: File): String =

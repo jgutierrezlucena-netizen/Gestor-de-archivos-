@@ -17,6 +17,7 @@ import com.example.data.model.AuthMethod
 import com.example.data.model.FolderLockEntity
 import com.example.data.model.LockoutState
 import com.example.data.model.SecuritySettings
+import com.example.data.model.SortField
 import com.example.data.model.TrashAutoPurge
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -54,6 +55,8 @@ class AuthService(
         val DARK_THEME_ENABLED = booleanPreferencesKey("dark_theme_enabled")
         val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
         val HIDE_RECENT_THUMBNAILS = booleanPreferencesKey("hide_recent_thumbnails")
+        val SORT_FIELD = stringPreferencesKey("sort_field")
+        val SORT_ASCENDING = booleanPreferencesKey("sort_ascending")
         val FAILED_ATTEMPTS = intPreferencesKey("failed_attempts")
         val LOCKOUT_LEVEL = intPreferencesKey("lockout_level")
         val LOCKOUT_UNTIL_MS = longPreferencesKey("lockout_until_ms")
@@ -70,6 +73,9 @@ class AuthService(
         val purge = TrashAutoPurge.entries.find { it.days == purgeDays } ?: TrashAutoPurge.DAYS_30
         val paletteName = prefs[Keys.ACCENT_PALETTE] ?: AccentPalette.ESMERALDA.name
         val palette = AccentPalette.entries.find { it.name == paletteName } ?: AccentPalette.ESMERALDA
+        val sortFieldName = prefs[Keys.SORT_FIELD] ?: SortField.DEFAULT.name
+        val sortField = SortField.entries.find { it.name == sortFieldName } ?: SortField.DEFAULT
+        val sortAscending = prefs[Keys.SORT_ASCENDING] ?: true
         SecuritySettings(
             isLockEnabled = prefs[Keys.LOCK_ENABLED] ?: false,
             authMethod = method,
@@ -86,6 +92,8 @@ class AuthService(
             accentPalette = palette,
             hideRecentThumbnails = prefs[Keys.HIDE_RECENT_THUMBNAILS] ?: false,
             trashAutoPurge = purge,
+            sortField = sortField,
+            sortAscending = sortAscending,
             githubOwner = prefs[Keys.GITHUB_OWNER]
                 ?.takeUnless { it.isBlank() || it == "migestor-app" }
                 ?: "jgutierrezlucena-netizen",
@@ -277,6 +285,13 @@ class AuthService(
 
     suspend fun setTrashAutoPurge(purge: TrashAutoPurge) {
         context.securityDataStore.edit { it[Keys.TRASH_AUTO_PURGE_DAYS] = purge.days }
+    }
+
+    suspend fun setSortPreference(field: SortField, ascending: Boolean) {
+        context.securityDataStore.edit {
+            it[Keys.SORT_FIELD] = field.name
+            it[Keys.SORT_ASCENDING] = ascending
+        }
     }
 
     suspend fun setGithubRepo(owner: String, repo: String) {

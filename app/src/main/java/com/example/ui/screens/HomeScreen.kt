@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +51,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -91,6 +95,7 @@ import com.example.ui.theme.ToolOrange
 import com.example.ui.theme.ToolSky
 import com.example.ui.theme.ToolTeal
 import com.example.ui.theme.ToolYellow
+import com.example.ui.util.FileSortUtil
 import com.example.ui.util.formatGbCompact
 import com.example.ui.util.formatRelativeTimeEs
 import java.io.File
@@ -115,6 +120,7 @@ private data class RecentGroup(
     val items: List<FileEntryEntity>
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     storageStats: StorageStats,
@@ -125,6 +131,8 @@ fun HomeScreen(
     hideRecentThumbnails: Boolean,
     wifiServerRunning: Boolean,
     hasAllFilesAccess: Boolean = true,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     onRequestAllFilesAccess: () -> Unit = {},
     onCategoryClick: (FileCategory) -> Unit,
     onOpenInternalStorageClick: () -> Unit,
@@ -173,20 +181,18 @@ fun HomeScreen(
     val byId = remember(allFiles) { allFiles.associateBy { it.id } }
     val recentGroups = remember(recentFiles, byId) {
         val nowMs = System.currentTimeMillis()
-        val realFilesOnly = recentFiles
+        val filteredReal = recentFiles
             .filter { entry ->
                 !entry.isFolder &&
                     !entry.inTrash &&
                     !entry.inVault &&
                     !entry.isHidden &&
                     !entry.isDecoy &&
+                    entry.diskPath?.contains("${File.separator}migestor_vault${File.separator}") != true &&
                     !entry.mimeType.equals("inode/directory", ignoreCase = true) &&
                     !entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
             }
-            .sortedWith(
-                compareByDescending<FileEntryEntity> { it.modifiedAt }
-                    .thenBy { it.name.lowercase() }
-            )
+        val realFilesOnly = FileSortUtil.sortRecentFilesNewestFirst(filteredReal)
         realFilesOnly
             .groupBy { file ->
                 val rel = formatRelativeTimeEs(file.modifiedAt, nowMs)
@@ -210,14 +216,32 @@ fun HomeScreen(
             }
     }
 
-    LazyColumn(
+    val pullRefreshState = rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = pullRefreshState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullRefreshState,
+                isRefreshing = isRefreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+                containerColor = MaterialTheme.colorScheme.surface,
+                color = primaryAccent
+            )
+        },
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .imePadding(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .testTag("home_pull_to_refresh")
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .imePadding(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
         // 1. Compact Top Row of 5 Flat Circular Category Icons
         item {
             Surface(
@@ -687,6 +711,7 @@ fun HomeScreen(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -41,8 +41,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,16 +81,20 @@ import com.example.ui.components.VideoThumbnailOrFallback
 import com.example.ui.components.fileIconAndColor
 import com.example.ui.components.isApkFilename
 import com.example.ui.theme.Rose500
+import com.example.ui.util.FileSortUtil
 import com.example.ui.util.formatFileSize
 import com.example.ui.util.formatRelativeTimeEs
 import java.io.File
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecentFilesScreen(
     recentFiles: List<FileEntryEntity>,
     allFiles: List<FileEntryEntity>,
     hideThumbnails: Boolean,
     isScanning: Boolean = false,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     onToggleHideThumbnails: () -> Unit,
     onOpenFile: (FileEntryEntity) -> Unit,
     onShareFile: (FileEntryEntity) -> Unit,
@@ -98,22 +107,19 @@ fun RecentFilesScreen(
     var searchVisible by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    // Defensive strict file-only filter + newest-first timestamp ordering (unlimited)
+    // Defensive strict file-only filter + newest-first numeric timestamp ordering (unlimited)
     val realFilesOnly = remember(recentFiles) {
-        recentFiles
-            .filter { entry ->
-                !entry.isFolder &&
-                    !entry.inTrash &&
-                    !entry.inVault &&
-                    !entry.isHidden &&
-                    !entry.isDecoy &&
-                    !entry.mimeType.equals("inode/directory", ignoreCase = true) &&
-                    !entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
-            }
-            .sortedWith(
-                compareByDescending<FileEntryEntity> { it.modifiedAt }
-                    .thenBy { it.name.lowercase() }
-            )
+        val filtered = recentFiles.filter { entry ->
+            !entry.isFolder &&
+                !entry.inTrash &&
+                !entry.inVault &&
+                !entry.isHidden &&
+                !entry.isDecoy &&
+                entry.diskPath?.contains("${File.separator}migestor_vault${File.separator}") != true &&
+                !entry.mimeType.equals("inode/directory", ignoreCase = true) &&
+                !entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
+        }
+        FileSortUtil.sortRecentFilesNewestFirst(filtered)
     }
 
     val categoryCounts = remember(realFilesOnly) {
@@ -279,71 +285,86 @@ fun RecentFilesScreen(
                 }
             }
 
-            if (displayedFiles.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = if (realFilesOnly.isEmpty()) {
-                                "No hay archivos recientes disponibles."
-                            } else {
-                                "Ningún archivo coincide con el filtro."
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Solo se muestran archivos reales ordenados del más nuevo al más antiguo.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                val nowMs = remember(displayedFiles) { System.currentTimeMillis() }
-                val fontScale = LocalDensity.current.fontScale
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                ) {
-                    val columns = when {
-                        maxWidth >= 600.dp -> GridCells.Adaptive(minSize = 140.dp)
-                        maxWidth < 340.dp || fontScale > 1.25f -> GridCells.Fixed(2)
-                        else -> GridCells.Fixed(3)
-                    }
-                    LazyVerticalGrid(
-                        columns = columns,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+            val pullRefreshState = rememberPullToRefreshState()
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+                state = pullRefreshState,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullRefreshState,
+                        isRefreshing = isRefreshing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        color = primary
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .testTag("recent_pull_to_refresh")
+            ) {
+                if (displayedFiles.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        items(displayedFiles, key = { it.diskPath ?: it.id }) { file ->
-                            RecentFileGridCard(
-                                file = file,
-                                nowMs = nowMs,
-                                hideThumbnail = hideThumbnails,
-                                onClick = { onOpenFile(file) },
-                                onShare = { onShareFile(file) },
-                                onDetails = { onDetailsFile(file) }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(56.dp)
                             )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = if (realFilesOnly.isEmpty()) {
+                                    "No hay archivos recientes disponibles."
+                                } else {
+                                    "Ningún archivo coincide con el filtro."
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Solo se muestran archivos reales ordenados del más nuevo al más antiguo.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    val nowMs = remember(displayedFiles) { System.currentTimeMillis() }
+                    val fontScale = LocalDensity.current.fontScale
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val columns = when {
+                            maxWidth >= 600.dp -> GridCells.Adaptive(minSize = 140.dp)
+                            maxWidth < 340.dp || fontScale > 1.25f -> GridCells.Fixed(2)
+                            else -> GridCells.Fixed(3)
+                        }
+                        LazyVerticalGrid(
+                            columns = columns,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(displayedFiles, key = { it.diskPath ?: it.id }) { file ->
+                                RecentFileGridCard(
+                                    file = file,
+                                    nowMs = nowMs,
+                                    hideThumbnail = hideThumbnails,
+                                    onClick = { onOpenFile(file) },
+                                    onShare = { onShareFile(file) },
+                                    onDetails = { onDetailsFile(file) }
+                                )
+                            }
                         }
                     }
                 }

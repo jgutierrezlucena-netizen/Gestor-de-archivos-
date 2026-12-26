@@ -1,8 +1,12 @@
 package com.example
 
 import android.app.Activity
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -113,6 +117,8 @@ import com.example.ui.theme.MiGestorTheme
 import com.example.ui.viewmodel.ClipboardMode
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.MiGestorViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -352,18 +358,78 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
         }
     }
 
-    // Auto-lock observer on minimize + automatic permission re-check on ON_RESUME
+    // Auto-lock observer on minimize + automatic permission & storage re-scan on ON_RESUME
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, uiState.isInitialized) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
-                Lifecycle.Event.ON_RESUME -> refreshAllPermissionStates()
+                Lifecycle.Event.ON_RESUME -> {
+                    refreshAllPermissionStates()
+                    if (uiState.isInitialized) {
+                        viewModel.onAppResumed()
+                    }
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Debounced MediaStore observer to detect new/modified/deleted files automatically while active
+    DisposableEffect(lifecycleOwner, uiState.isInitialized, context) {
+        if (!uiState.isInitialized) {
+            return@DisposableEffect onDispose { }
+        }
+        var debounceJob: Job? = null
+        var isRegistered = false
+        val mainHandler = Handler(Looper.getMainLooper())
+        val mediaObserver = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                debounceJob?.cancel()
+                debounceJob = drawerScope.launch {
+                    delay(900L)
+                    viewModel.refreshAllData(silent = true)
+                }
+            }
+        }
+        val registerObserver = {
+            if (!isRegistered) {
+                runCatching {
+                    context.contentResolver.registerContentObserver(
+                        MediaStore.Files.getContentUri("external"),
+                        true,
+                        mediaObserver
+                    )
+                    isRegistered = true
+                }
+            }
+        }
+        val unregisterObserver = {
+            debounceJob?.cancel()
+            if (isRegistered) {
+                runCatching {
+                    context.contentResolver.unregisterContentObserver(mediaObserver)
+                }
+                isRegistered = false
+            }
+        }
+        val lifecycleObs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> registerObserver()
+                Lifecycle.Event.ON_PAUSE -> unregisterObserver()
+                else -> Unit
+            }
+        }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            registerObserver()
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObs)
+            unregisterObserver()
+        }
     }
 
     LaunchedEffect(uiState.statusMessage, uiState.lastTrashedUndoIds) {
@@ -617,6 +683,8 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                 viewModel.openDirectRadar(files = emptyList(), mode = DirectRadarMode.RECEIVE)
                             },
                             onSortChange = { viewModel.setSort(it) },
+                            sortField = uiState.sortField,
+                            sortAscending = uiState.sortAscending,
                             onToggleViewMode = { viewModel.toggleViewMode() }
                         )
                     }
@@ -689,7 +757,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onOpenAllToolsClick = { viewModel.openAllToolsModal() },
                                     onToggleHideRecentThumbnails = { viewModel.toggleHideRecentThumbnails() },
                                     onOpenRecentAllClick = { viewModel.openRecentFilesScreen() },
-                                    onOpenFilePreview = openEntrySmart
+                                    onOpenFilePreview = openEntrySmart,
+                                    isRefreshing = uiState.isRefreshing,
+                                    onRefresh = { viewModel.refreshAllData(silent = false) }
                                 )
                             }
 
@@ -793,7 +863,9 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     },
                                     onProtectSelectedToVault = { ids ->
                                         viewModel.moveEntriesToFolderDirect(ids, targetParentId = null, targetInVault = true)
-                                    }
+                                    },
+                                    isRefreshing = uiState.isRefreshing,
+                                    onRefresh = { viewModel.refreshAllData(silent = false) }
                                 )
                             }
 
@@ -949,6 +1021,8 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
             allFiles = allFiles,
             hideThumbnails = settings.hideRecentThumbnails,
             isScanning = isScanningRecentFiles,
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = { viewModel.refreshAllData(silent = false) },
             onToggleHideThumbnails = { viewModel.toggleHideRecentThumbnails() },
             onOpenFile = openEntrySmart,
             onShareFile = { viewModel.shareEntries(listOf(it)) },

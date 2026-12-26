@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,6 +64,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +96,7 @@ import com.example.ui.components.StoragePermissionBanner
 import com.example.ui.theme.Rose500
 import com.example.ui.viewmodel.ClipboardState
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExplorerScreen(
     allFiles: List<FileEntryEntity>,
@@ -104,6 +109,8 @@ fun ExplorerScreen(
     externalStorages: List<ExternalStorageStatus>,
     storageUsedPercent: Int = 15,
     hasAllFilesAccess: Boolean = true,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     onRequestAllFilesAccess: () -> Unit = {},
     sortField: SortField,
     sortAscending: Boolean,
@@ -413,137 +420,162 @@ fun ExplorerScreen(
             }
 
             // Disconnected SD/USB State, Empty State, 4-Column Grid, or List View
-            if (activeStorageStatus != null && !activeStorageStatus.isConnected) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(28.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "${selectedStorageSource.labelEs}: No conectado",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Conecta una unidad externa compatible o usa el modo de prueba para importar o crear archivos aquí.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(onClick = { onToggleSimulateStorage(selectedStorageSource) }) {
-                                Text("Simular conexión")
-                            }
-                            Button(onClick = onImportDocsClick) {
-                                Text("Selector local")
+            val explorerPullState = rememberPullToRefreshState()
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+                state = explorerPullState,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = explorerPullState,
+                        isRefreshing = isRefreshing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .testTag("explorer_pull_to_refresh")
+            ) {
+                if (activeStorageStatus != null && !activeStorageStatus.isConnected) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "${selectedStorageSource.labelEs}: No conectado",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Conecta una unidad externa compatible o usa el modo de prueba para importar o crear archivos aquí.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = { onToggleSimulateStorage(selectedStorageSource) }) {
+                                    Text("Simular conexión")
+                                }
+                                Button(onClick = onImportDocsClick) {
+                                    Text("Selector local")
+                                }
                             }
                         }
                     }
-                }
-            } else if (visibleItems.isEmpty()) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.FolderOpen,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = when {
-                                favoritesOnly -> "Aún no tienes elementos en Favoritos"
-                                selectedTagFilter != null -> "No hay elementos con la etiqueta «${selectedTagFilter.labelEs}»"
-                                activeCategory != null -> "No hay archivos en «${activeCategory.labelEs}»"
-                                else -> "Carpeta vacía"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                } else if (visibleItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = when {
+                                    favoritesOnly -> "Aún no tienes elementos en Favoritos"
+                                    selectedTagFilter != null -> "No hay elementos con la etiqueta «${selectedTagFilter.labelEs}»"
+                                    activeCategory != null -> "No hay archivos en «${activeCategory.labelEs}»"
+                                    else -> "Carpeta vacía"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                }
-            } else if (viewMode == ViewMode.LIST) {
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .imePadding(),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 8.dp,
-                        bottom = if (selectionActive) 96.dp else 20.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(visibleItems, key = { it.id }) { entry ->
-                        FileEntryListRow(
-                            entry = entry,
-                            childCount = if (entry.isFolder && !entry.isLocked) childCountMap[entry.id] ?: 0 else null,
-                            isSelected = entry.id in selectedIds,
-                            selectionMode = selectionActive,
-                            onClick = {
-                                if (selectionActive) onToggleSelect(entry.id)
-                                else if (entry.isFolder) onOpenFolder(entry)
-                                else onOpenFile(entry)
-                            },
-                            onLongClick = { onToggleSelect(entry.id) },
-                            onShareClick = { onShareEntries(listOf(entry)) },
-                            onRenameClick = { onRenameEntry(entry) },
-                            onCopyClick = { onCopyIds(listOf(entry.id)) },
-                            onMoveClick = { onMoveIds(listOf(entry.id)) },
-                            onToggleFavoriteClick = { onToggleFavorite(entry) },
-                            onColorTagClick = { onColorTagClick(entry) },
-                            onEditTextClick = { onEditText(entry) },
-                            onEncryptOrDecryptClick = { onEncryptOrDecrypt(entry) },
-                            onRestoreBackupClick = { onRestoreBackup(entry) },
-                            onLockToggleClick = { onLockToggleFolder(entry) },
-                            onHideToggleClick = { onHideToggleFolder(entry) },
-                            onZipClick = { onCompressIds(listOf(entry.id)) },
-                            onExtractZipClick = { onExtractZip(entry) },
-                            onExtractHereClick = { onExtractArchiveDirect(entry, ArchiveExtractMode.SAME_FOLDER) },
-                            onExtractToFolderClick = { onExtractArchiveDirect(entry, ArchiveExtractMode.SUBFOLDER) },
-                            onDetailsClick = { onDetailsEntry(entry) },
-                            onDeleteClick = { onDeleteIds(listOf(entry.id)) },
-                            onToggleSelect = { onToggleSelect(entry.id) }
-                        )
+                } else if (viewMode == ViewMode.LIST) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .imePadding(),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 8.dp,
+                            bottom = if (selectionActive) 96.dp else 20.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(visibleItems, key = { it.id }) { entry ->
+                            FileEntryListRow(
+                                entry = entry,
+                                childCount = if (entry.isFolder && !entry.isLocked) childCountMap[entry.id] ?: 0 else null,
+                                isSelected = entry.id in selectedIds,
+                                selectionMode = selectionActive,
+                                onClick = {
+                                    if (selectionActive) onToggleSelect(entry.id)
+                                    else if (entry.isFolder) onOpenFolder(entry)
+                                    else onOpenFile(entry)
+                                },
+                                onLongClick = { onToggleSelect(entry.id) },
+                                onShareClick = { onShareEntries(listOf(entry)) },
+                                onRenameClick = { onRenameEntry(entry) },
+                                onCopyClick = { onCopyIds(listOf(entry.id)) },
+                                onMoveClick = { onMoveIds(listOf(entry.id)) },
+                                onToggleFavoriteClick = { onToggleFavorite(entry) },
+                                onColorTagClick = { onColorTagClick(entry) },
+                                onEditTextClick = { onEditText(entry) },
+                                onEncryptOrDecryptClick = { onEncryptOrDecrypt(entry) },
+                                onRestoreBackupClick = { onRestoreBackup(entry) },
+                                onLockToggleClick = { onLockToggleFolder(entry) },
+                                onHideToggleClick = { onHideToggleFolder(entry) },
+                                onZipClick = { onCompressIds(listOf(entry.id)) },
+                                onExtractZipClick = { onExtractZip(entry) },
+                                onExtractHereClick = { onExtractArchiveDirect(entry, ArchiveExtractMode.SAME_FOLDER) },
+                                onExtractToFolderClick = { onExtractArchiveDirect(entry, ArchiveExtractMode.SUBFOLDER) },
+                                onDetailsClick = { onDetailsEntry(entry) },
+                                onDeleteClick = { onDeleteIds(listOf(entry.id)) },
+                                onToggleSelect = { onToggleSelect(entry.id) }
+                            )
+                        }
                     }
-                }
-            } else {
-                // Clean 4-column flat folder/file grid on white background
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .imePadding(),
-                    contentPadding = PaddingValues(
-                        start = 8.dp,
-                        end = 8.dp,
-                        top = 10.dp,
-                        bottom = if (selectionActive) 96.dp else 20.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(visibleItems, key = { it.id }) { entry ->
-                        ExplorerCompactGridTile(
-                            entry = entry,
-                            isSelected = entry.id in selectedIds,
-                            selectionMode = selectionActive,
-                            onClick = {
-                                if (selectionActive) onToggleSelect(entry.id)
-                                else if (entry.isFolder) onOpenFolder(entry)
-                                else onOpenFile(entry)
-                            },
-                            onLongClick = { onToggleSelect(entry.id) }
-                        )
+                } else {
+                    // Clean 4-column flat folder/file grid on white background
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .imePadding(),
+                        contentPadding = PaddingValues(
+                            start = 8.dp,
+                            end = 8.dp,
+                            top = 10.dp,
+                            bottom = if (selectionActive) 96.dp else 20.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(visibleItems, key = { it.id }) { entry ->
+                            ExplorerCompactGridTile(
+                                entry = entry,
+                                isSelected = entry.id in selectedIds,
+                                selectionMode = selectionActive,
+                                onClick = {
+                                    if (selectionActive) onToggleSelect(entry.id)
+                                    else if (entry.isFolder) onOpenFolder(entry)
+                                    else onOpenFile(entry)
+                                },
+                                onLongClick = { onToggleSelect(entry.id) }
+                            )
+                        }
                     }
                 }
             }

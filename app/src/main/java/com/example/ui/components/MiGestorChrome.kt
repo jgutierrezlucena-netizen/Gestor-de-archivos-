@@ -95,7 +95,9 @@ fun MiGestorBlueTopBar(
     onImportFilesClick: () -> Unit,
     onOpenReceiveClick: () -> Unit = {},
     onSortChange: (SortField) -> Unit,
-    onToggleViewMode: () -> Unit
+    onToggleViewMode: () -> Unit,
+    sortField: SortField = SortField.DEFAULT,
+    sortAscending: Boolean = true
 ) {
     var overflowExpanded by remember { mutableStateOf(false) }
     var sortExpanded by remember { mutableStateOf(false) }
@@ -293,8 +295,18 @@ fun MiGestorBlueTopBar(
                     onDismissRequest = { sortExpanded = false }
                 ) {
                     SortField.entries.forEach { field ->
+                        val isActive = sortField == field
+                        val arrow = if (isActive && field != SortField.DEFAULT) {
+                            if (sortAscending) " ↑" else " ↓"
+                        } else ""
                         DropdownMenuItem(
-                            text = { Text("Ordenar: ${field.labelEs}") },
+                            text = {
+                                Text(
+                                    text = if (isActive) "✓ ${field.labelEs}$arrow" else field.labelEs,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
                             onClick = { sortExpanded = false; onSortChange(field) }
                         )
                     }

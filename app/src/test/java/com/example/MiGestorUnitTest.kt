@@ -169,7 +169,7 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.20", updater.currentVersion)
+        assertEquals("v1.0.21", updater.currentVersion)
         assertTrue(updater.isNewerVersion("1.0.10", "v1.0.11"))
         assertTrue(updater.isNewerVersion("v1.0.10", "v2.0.0"))
         assertFalse(updater.isNewerVersion("v1.0.10", "1.0.10"))
@@ -645,7 +645,7 @@ class MiGestorUnitTest {
             assertTrue(vaulted.inVault)
             assertEquals(originalFile.absolutePath, vaulted.originalPath)
             assertTrue(vaulted.diskPath!!.startsWith(fileService.vaultRoot.absolutePath))
-            assertTrue(File(vaulted.diskPath!!).exists())
+            assertTrue(File(vaulted.diskPath).exists())
 
             // Excluded from recent scan & filterRecentRealFiles
             val allAfterMove = db.fileItemDao().getAllNow()
@@ -696,6 +696,201 @@ class MiGestorUnitTest {
             assertTrue(auth.verifyGlobalCredential("135790"))
             assertEquals(AuthMethod.PIN_6, auth.getCurrentSettings().authMethod)
         } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `file sort util handles spanish natural names numeric timestamps and recursive folder sizes`() {
+        val fFolderSmall = FileEntryEntity(
+            id = "d_small",
+            name = "archivo10_carpeta",
+            parentId = null,
+            isFolder = true,
+            mimeType = "inode/directory",
+            sizeBytes = 0L,
+            createdAt = 100L,
+            modifiedAt = 2_000L
+        )
+        val fFolderBig = FileEntryEntity(
+            id = "d_big",
+            name = "archivo2_carpeta",
+            parentId = null,
+            isFolder = true,
+            mimeType = "inode/directory",
+            sizeBytes = 0L,
+            createdAt = 100L,
+            modifiedAt = 1_000L
+        )
+        val childSmall = FileEntryEntity(
+            id = "c_small",
+            name = "peque.bin",
+            parentId = "d_small",
+            isFolder = false,
+            mimeType = "application/octet-stream",
+            sizeBytes = 500L,
+            createdAt = 100L,
+            modifiedAt = 1_500L
+        )
+        val childBig = FileEntryEntity(
+            id = "c_big",
+            name = "grande.bin",
+            parentId = "d_big",
+            isFolder = false,
+            mimeType = "application/octet-stream",
+            sizeBytes = 2_500_000L,
+            createdAt = 100L,
+            modifiedAt = 1_500L
+        )
+        val f1 = FileEntryEntity(
+            id = "f1",
+            name = "archivo2.txt",
+            parentId = null,
+            isFolder = false,
+            mimeType = "text/plain",
+            sizeBytes = 1_200_000L,
+            createdAt = 100L,
+            modifiedAt = 3_000L
+        )
+        val f2 = FileEntryEntity(
+            id = "f2",
+            name = "archivo10.txt",
+            parentId = null,
+            isFolder = false,
+            mimeType = "text/plain",
+            sizeBytes = 58_000L,
+            createdAt = 100L,
+            modifiedAt = 9_000L
+        )
+        val f3 = FileEntryEntity(
+            id = "f3",
+            name = "Árbol.txt",
+            parentId = null,
+            isFolder = false,
+            mimeType = "text/plain",
+            sizeBytes = 900L,
+            createdAt = 100L,
+            modifiedAt = 5_000L
+        )
+        val f4 = FileEntryEntity(
+            id = "f4",
+            name = "avion.txt",
+            parentId = null,
+            isFolder = false,
+            mimeType = "text/plain",
+            sizeBytes = 10L,
+            createdAt = 100L,
+            modifiedAt = 1_000L
+        )
+
+        val all = listOf(fFolderSmall, fFolderBig, childSmall, childBig, f1, f2, f3, f4)
+        val rootItems = listOf(fFolderSmall, fFolderBig, f1, f2, f3, f4)
+        val folderSizes = com.example.ui.util.FileSortUtil.computeFolderSizeMap(all)
+        assertEquals(500L, folderSizes["d_small"])
+        assertEquals(2_500_000L, folderSizes["d_big"])
+
+        // Natural Spanish name ascending (folders stay above files)
+        val byNameAsc = com.example.ui.util.FileSortUtil.sortEntries(
+            items = rootItems,
+            field = com.example.data.model.SortField.NAME,
+            ascending = true,
+            folderSizes = folderSizes
+        )
+        assertEquals(
+            listOf("archivo2_carpeta", "archivo10_carpeta", "Árbol.txt", "archivo2.txt", "archivo10.txt", "avion.txt"),
+            byNameAsc.map { it.name }
+        )
+
+        // Numeric size descending (folders ordered by computed recursive byte size, files by real bytes)
+        val bySizeDesc = com.example.ui.util.FileSortUtil.sortEntries(
+            items = rootItems,
+            field = com.example.data.model.SortField.SIZE,
+            ascending = false,
+            folderSizes = folderSizes
+        )
+        assertEquals(
+            listOf("archivo2_carpeta", "archivo10_carpeta", "archivo2.txt", "archivo10.txt", "Árbol.txt", "avion.txt"),
+            bySizeDesc.map { it.name }
+        )
+
+        // Numeric date descending
+        val byDateDesc = com.example.ui.util.FileSortUtil.sortEntries(
+            items = rootItems,
+            field = com.example.data.model.SortField.DATE,
+            ascending = false,
+            folderSizes = folderSizes
+        )
+        assertEquals(
+            listOf("archivo10_carpeta", "archivo2_carpeta", "archivo10.txt", "Árbol.txt", "archivo2.txt", "avion.txt"),
+            byDateDesc.map { it.name }
+        )
+
+        // Recent files strictly newest first
+        val recents = com.example.ui.util.FileSortUtil.sortRecentFilesNewestFirst(listOf(f1, f2, f3, f4))
+        assertEquals(listOf("archivo10.txt", "Árbol.txt", "archivo2.txt", "avion.txt"), recents.map { it.name })
+    }
+
+    @Test
+    fun `sort preference persists in auth service datastore`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val auth = AuthService(context, db.folderLockDao())
+
+        auth.setSortPreference(com.example.data.model.SortField.SIZE, ascending = false)
+        val saved = auth.settingsFlow.first()
+        assertEquals(com.example.data.model.SortField.SIZE, saved.sortField)
+        assertFalse(saved.sortAscending)
+
+        auth.setSortPreference(com.example.data.model.SortField.DEFAULT, ascending = true)
+        val reset = auth.settingsFlow.first()
+        assertEquals(com.example.data.model.SortField.DEFAULT, reset.sortField)
+        assertTrue(reset.sortAscending)
+    }
+
+    @Test
+    fun `repeated real storage sync deduplicates canonical disk paths and detects added or deleted files`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+        val fakeRoot = File(context.cacheDir, "dedup_sync_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val fileA = File(fakeRoot, "nota.txt").apply { writeText("uno") }
+            // Seed a legacy/duplicate row pointing to the same canonical path with a non-canonical ID
+            db.fileItemDao().upsert(
+                FileEntryEntity(
+                    id = "legacy_dup_nota",
+                    name = "nota.txt",
+                    parentId = null,
+                    isFolder = false,
+                    mimeType = "text/plain",
+                    sizeBytes = fileA.length(),
+                    diskPath = fileA.canonicalPath,
+                    createdAt = 100L,
+                    modifiedAt = fileA.lastModified()
+                )
+            )
+
+            fileService.syncRealDeviceStorage(fakeRoot)
+            val afterFirst = db.fileItemDao().getAllNow().filter { it.diskPath == fileA.canonicalPath }
+            assertEquals("Expected single deduplicated entry for canonical path", 1, afterFirst.size)
+
+            // Add new file and re-sync -> detected automatically
+            val fileB = File(fakeRoot, "nuevo.txt").apply { writeText("dos") }
+            fileService.syncRealDeviceStorage(fakeRoot)
+            val afterAdd = db.fileItemDao().getAllNow().filter { !it.inVault && !it.inTrash }
+            assertEquals(1, afterAdd.count { it.diskPath == fileA.canonicalPath })
+            assertEquals(1, afterAdd.count { it.diskPath == fileB.canonicalPath })
+
+            // Delete fileA and re-sync -> pruned automatically
+            fileA.delete()
+            fileService.syncRealDeviceStorage(fakeRoot)
+            val afterDelete = db.fileItemDao().getAllNow().filter { !it.inVault && !it.inTrash }
+            assertEquals(0, afterDelete.count { it.diskPath == fileA.canonicalPath })
+            assertEquals(1, afterDelete.count { it.diskPath == fileB.canonicalPath })
+        } finally {
+            fakeRoot.deleteRecursively()
             db.close()
         }
     }

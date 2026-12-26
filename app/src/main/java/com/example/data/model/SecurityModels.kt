@@ -105,6 +105,8 @@ data class SecuritySettings(
     val accentPalette: AccentPalette = AccentPalette.ESMERALDA,
     val hideRecentThumbnails: Boolean = false,
     val trashAutoPurge: TrashAutoPurge = TrashAutoPurge.DAYS_30,
+    val sortField: SortField = SortField.DEFAULT,
+    val sortAscending: Boolean = true,
     val githubOwner: String = "jgutierrezlucena-netizen",
     val githubRepo: String = "Gestor-de-archivos-"
 )
