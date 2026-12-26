@@ -72,6 +72,11 @@ fun GlobalSearchModal(
     val searchableFiles = remember(allFiles) {
         allFiles.filter { item ->
             if (item.inTrash || item.inVault || item.isDecoy || item.isHidden) return@filter false
+            if (item.diskPath?.contains("${java.io.File.separator}migestor_vault${java.io.File.separator}") == true ||
+                item.diskPath?.endsWith("${java.io.File.separator}migestor_vault") == true
+            ) {
+                return@filter false
+            }
             var cur = item.parentId
             var guard = 0
             while (cur != null && guard < 32) {

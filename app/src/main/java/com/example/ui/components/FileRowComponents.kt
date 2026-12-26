@@ -126,6 +126,7 @@ fun FileEntryListRow(
     onExtractZipClick: () -> Unit,
     onExtractHereClick: () -> Unit = {},
     onExtractToFolderClick: () -> Unit = {},
+    onRestoreFromVaultClick: (() -> Unit)? = null,
     onDetailsClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onToggleSelect: (() -> Unit)? = null,
@@ -289,6 +290,7 @@ fun FileEntryListRow(
                             onExtractZipClick = onExtractZipClick,
                             onExtractHereClick = onExtractHereClick,
                             onExtractToFolderClick = onExtractToFolderClick,
+                            onRestoreFromVaultClick = onRestoreFromVaultClick,
                             onDetailsClick = onDetailsClick,
                             onDeleteClick = onDeleteClick
                         )
@@ -544,6 +546,7 @@ private fun FileContextDropdown(
     onExtractZipClick: () -> Unit,
     onExtractHereClick: () -> Unit = {},
     onExtractToFolderClick: () -> Unit = {},
+    onRestoreFromVaultClick: (() -> Unit)? = null,
     onDetailsClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -594,6 +597,12 @@ private fun FileContextDropdown(
             text = { Text("Mover") },
             onClick = { onDismiss(); onMoveClick() }
         )
+        if (entry.inVault && onRestoreFromVaultClick != null) {
+            DropdownMenuItem(
+                text = { Text("Sacar de la bóveda / Restaurar") },
+                onClick = { onDismiss(); onRestoreFromVaultClick() }
+            )
+        }
         if (entry.isFolder) {
             DropdownMenuItem(
                 text = { Text(if (entry.isLocked) "Quitar bloqueo" else "Bloquear carpeta") },

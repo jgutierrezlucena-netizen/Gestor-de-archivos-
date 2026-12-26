@@ -82,6 +82,33 @@ class FileService(
         }
     }
 
+    val vaultRoot: File by lazy {
+        File(context.filesDir, "migestor_vault").apply {
+            if (!exists()) mkdirs()
+            val noMedia = File(this, ".nomedia")
+            if (!noMedia.exists()) runCatching { noMedia.createNewFile() }
+        }
+    }
+
+    private fun ensureVaultNoMedia(): File {
+        if (!vaultRoot.exists()) vaultRoot.mkdirs()
+        val noMedia = File(vaultRoot, ".nomedia")
+        if (!noMedia.exists()) runCatching { noMedia.createNewFile() }
+        return vaultRoot
+    }
+
+    private fun isInsideVaultRoot(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        return runCatching {
+            val vaultCanonical = vaultRoot.canonicalPath
+            val targetCanonical = File(path).canonicalPath
+            targetCanonical == vaultCanonical || targetCanonical.startsWith(vaultCanonical + File.separator)
+        }.getOrElse {
+            val vaultAbs = vaultRoot.absolutePath
+            path == vaultAbs || path.startsWith(vaultAbs + File.separator)
+        }
+    }
+
     val allFilesFlow: Flow<List<FileEntryEntity>> = fileDao.observeAll()
     val trashFilesFlow: Flow<List<FileEntryEntity>> = fileDao.observeTrash()
 
@@ -588,7 +615,8 @@ class FileService(
         isEncryptedPackage: Boolean = false
     ): FileEntryEntity {
         val id = UUID.randomUUID().toString()
-        val diskFile = File(storageRoot, "${id}_${sanitizeFilename(name)}")
+        val targetRoot = if (inVault) ensureVaultNoMedia() else storageRoot
+        val diskFile = File(targetRoot, "${id}_${sanitizeFilename(name)}")
         FileOutputStream(diskFile).use { it.write(bytes) }
         val entry = FileEntryEntity(
             id = id,
@@ -625,7 +653,8 @@ class FileService(
             val displayName = queryDisplayName(uri) ?: "archivo_${System.currentTimeMillis()}"
             val mimeType = resolver.getType(uri) ?: guessMimeType(displayName)
             val id = UUID.randomUUID().toString()
-            val diskFile = File(storageRoot, "${id}_${sanitizeFilename(displayName)}")
+            val targetRoot = if (inVault) ensureVaultNoMedia() else storageRoot
+            val diskFile = File(targetRoot, "${id}_${sanitizeFilename(displayName)}")
             val digest = MessageDigest.getInstance("SHA-256")
             var totalBytes = 0L
 
@@ -989,12 +1018,43 @@ class FileService(
             return false
         }
 
-        suspend fun updateVaultRecursive(entryId: String, vault: Boolean) {
+        suspend fun updateVaultRecursive(
+            entryId: String,
+            vault: Boolean,
+            oldDirPrefix: String?,
+            newDirPrefix: String?,
+            oldParentId: String,
+            newParentId: String
+        ) {
             val item = byId[entryId] ?: return
-            fileDao.update(item.copy(inVault = vault, modifiedAt = System.currentTimeMillis()))
+            val updatedParent = if (item.parentId == oldParentId) newParentId else item.parentId
+            var updatedDisk = item.diskPath
+            var updatedOrigPath = item.originalPath
+            var updatedOrigParent = item.originalParentId
+            if (vault && !item.inVault) {
+                updatedOrigParent = item.parentId
+                updatedOrigPath = item.diskPath ?: buildReadablePath(item, byId)
+            }
+            if (oldDirPrefix != null && newDirPrefix != null && !item.diskPath.isNullOrBlank()) {
+                val sepPrefix = oldDirPrefix.trimEnd(File.separatorChar) + File.separator
+                if (item.diskPath.startsWith(sepPrefix)) {
+                    val rel = item.diskPath.removePrefix(sepPrefix)
+                    updatedDisk = File(newDirPrefix, rel).absolutePath
+                }
+            }
+            fileDao.update(
+                item.copy(
+                    parentId = updatedParent,
+                    inVault = vault,
+                    diskPath = updatedDisk,
+                    originalPath = updatedOrigPath,
+                    originalParentId = updatedOrigParent,
+                    modifiedAt = System.currentTimeMillis()
+                )
+            )
             if (item.isFolder) {
                 all.filter { it.parentId == item.id }.forEach { child ->
-                    updateVaultRecursive(child.id, vault)
+                    updateVaultRecursive(child.id, vault, oldDirPrefix, newDirPrefix, item.id, item.id)
                 }
             }
         }
@@ -1022,19 +1082,75 @@ class FileService(
             var updatedDiskPath = entry.diskPath
             var updatedId = entry.id
             var updatedOriginalPath = entry.originalPath
+            var updatedOriginalParentId = entry.originalParentId
+            var movedOldDirPrefix: String? = null
+            var movedNewDirPrefix: String? = null
 
-            if (entry.diskPath != null && entry.id.startsWith("real_")) {
-                val srcFile = File(entry.diskPath)
+            val srcPath = entry.diskPath
+            if (targetInVault && !entry.inVault) {
+                updatedOriginalParentId = entry.parentId
+                updatedOriginalPath = srcPath ?: buildReadablePath(entry, byId)
+                if (!srcPath.isNullOrBlank()) {
+                    val srcFile = File(srcPath)
+                    if (srcFile.exists() && !isInsideVaultRoot(srcFile.absolutePath)) {
+                        requireAllFilesAccessForPath(srcFile)
+                        val vaultDir = ensureVaultNoMedia()
+                        val destFile = File(vaultDir, "${entry.id}_${sanitizeFilename(entry.name)}")
+                        val pathsToClean = if (srcFile.isDirectory) {
+                            buildList {
+                                add(srcFile.absolutePath)
+                                srcFile.walkTopDown().take(200).forEach { node ->
+                                    if (node.isFile) add(node.absolutePath)
+                                }
+                            }
+                        } else {
+                            listOf(srcFile.absolutePath)
+                        }
+                        movePathPhysicallyVerified(srcFile, destFile, "mover a la bóveda")
+                        movedOldDirPrefix = srcFile.absolutePath
+                        movedNewDirPrefix = destFile.absolutePath
+                        updatedDiskPath = destFile.absolutePath
+                        updatedOriginalPath = srcFile.absolutePath
+                        pathsToClean.forEach { removeMediaStoreEntry(it) }
+                        scanPaths(pathsToClean)
+                    }
+                }
+            } else if (!targetInVault && !srcPath.isNullOrBlank()) {
+                val srcFile = File(srcPath)
                 if (srcFile.exists()) {
-                    requireAllFilesAccessForPath(srcFile)
-                    if (targetRealDir != null) {
-                        val destFile = File(targetRealDir, srcFile.name)
-                        if (destFile.canonicalPath != srcFile.canonicalPath) {
-                            movePathPhysicallyVerified(srcFile, destFile, "mover")
-                            updatedDiskPath = destFile.absolutePath
-                            updatedOriginalPath = destFile.absolutePath
+                    val shouldMoveOutOfVault = entry.inVault && isInsideVaultRoot(srcFile.absolutePath)
+                    if (shouldMoveOutOfVault) {
+                        val destDir = targetRealDir ?: storageRoot
+                        requireAllFilesAccessForPath(destDir)
+                        val destName = if (destDir.canonicalPath == storageRoot.canonicalPath) {
+                            "${entry.id}_${sanitizeFilename(entry.name)}"
+                        } else {
+                            entry.name
+                        }
+                        val destFile = ensureUniqueDestination(File(destDir, destName), srcFile)
+                        movePathPhysicallyVerified(srcFile, destFile, "sacar de la bóveda")
+                        movedOldDirPrefix = srcFile.absolutePath
+                        movedNewDirPrefix = destFile.absolutePath
+                        updatedDiskPath = destFile.absolutePath
+                        updatedOriginalPath = destFile.absolutePath
+                        if (destDir.canonicalPath != storageRoot.canonicalPath) {
                             updatedId = realEntryId(destFile)
-                            scanPaths(listOf(srcFile.absolutePath, destFile.absolutePath))
+                        }
+                        scanPaths(listOf(destFile.absolutePath))
+                    } else if (entry.id.startsWith("real_")) {
+                        requireAllFilesAccessForPath(srcFile)
+                        if (targetRealDir != null) {
+                            val destFile = File(targetRealDir, srcFile.name)
+                            if (destFile.canonicalPath != srcFile.canonicalPath) {
+                                movePathPhysicallyVerified(srcFile, destFile, "mover")
+                                movedOldDirPrefix = srcFile.absolutePath
+                                movedNewDirPrefix = destFile.absolutePath
+                                updatedDiskPath = destFile.absolutePath
+                                updatedOriginalPath = destFile.absolutePath
+                                updatedId = realEntryId(destFile)
+                                removeMediaStoreEntry(srcFile.absolutePath)
+                                scanPaths(listOf(srcFile.absolutePath, destFile.absolutePath))
+                            }
                         }
                     }
                 }
@@ -1049,6 +1165,7 @@ class FileService(
                         inVault = targetInVault,
                         diskPath = updatedDiskPath,
                         originalPath = updatedOriginalPath,
+                        originalParentId = updatedOriginalParentId,
                         modifiedAt = System.currentTimeMillis()
                     )
                 )
@@ -1059,15 +1176,191 @@ class FileService(
                         inVault = targetInVault,
                         diskPath = updatedDiskPath,
                         originalPath = updatedOriginalPath,
+                        originalParentId = updatedOriginalParentId,
                         modifiedAt = System.currentTimeMillis()
                     )
                 )
             }
-            if (entry.isFolder && entry.inVault != targetInVault) {
+            if (entry.isFolder && (entry.inVault != targetInVault || movedOldDirPrefix != null)) {
                 all.filter { it.parentId == entry.id }.forEach { child ->
-                    updateVaultRecursive(child.id, targetInVault)
+                    updateVaultRecursive(
+                        entryId = child.id,
+                        vault = targetInVault,
+                        oldDirPrefix = movedOldDirPrefix,
+                        newDirPrefix = movedNewDirPrefix,
+                        oldParentId = entry.id,
+                        newParentId = updatedId
+                    )
                 }
             }
+        }
+    }
+
+    suspend fun restoreFromVault(ids: List<String>): Int = withContext(Dispatchers.IO) {
+        val all = fileDao.getAllNow()
+        val byId = all.associateBy { it.id }
+        var restoredCount = 0
+
+        suspend fun restoreChildrenRecursive(
+            parentId: String,
+            newParentId: String,
+            oldDirPrefix: String?,
+            newDirPrefix: String?
+        ) {
+            all.filter { it.parentId == parentId && !it.inTrash }.forEach { child ->
+                var childDisk = child.diskPath
+                if (oldDirPrefix != null && newDirPrefix != null && !child.diskPath.isNullOrBlank()) {
+                    val sepPrefix = oldDirPrefix.trimEnd(File.separatorChar) + File.separator
+                    if (child.diskPath.startsWith(sepPrefix)) {
+                        val rel = child.diskPath.removePrefix(sepPrefix)
+                        childDisk = File(newDirPrefix, rel).absolutePath
+                    }
+                }
+                fileDao.update(
+                    child.copy(
+                        parentId = newParentId,
+                        inVault = false,
+                        diskPath = childDisk,
+                        originalPath = childDisk ?: child.originalPath,
+                        modifiedAt = System.currentTimeMillis()
+                    )
+                )
+                if (child.isFolder) {
+                    restoreChildrenRecursive(child.id, child.id, oldDirPrefix, newDirPrefix)
+                }
+            }
+        }
+
+        ids.forEach { id ->
+            val entry = byId[id] ?: return@forEach
+            if (!entry.inVault) return@forEach
+
+            val currentPath = entry.diskPath
+            var restoredDiskPath = currentPath
+            var oldDirPrefix: String? = null
+            var newDirPrefix: String? = null
+            var updatedId = entry.id
+
+            if (!currentPath.isNullOrBlank()) {
+                val srcFile = File(currentPath)
+                if (srcFile.exists()) {
+                    val targetCandidate: File = resolveVaultRestoreTarget(entry)
+                    val targetFile = ensureUniqueDestination(targetCandidate, srcFile)
+                    requireAllFilesAccessForPath(targetFile)
+                    movePathPhysicallyVerified(srcFile, targetFile, "restaurar de la bóveda")
+                    oldDirPrefix = srcFile.absolutePath
+                    newDirPrefix = targetFile.absolutePath
+                    restoredDiskPath = targetFile.absolutePath
+                    if (entry.id.startsWith("real_")) {
+                        val computed = realEntryId(targetFile)
+                        if (computed != entry.id) {
+                            updatedId = computed
+                        }
+                    }
+                    val pathsToScan = if (targetFile.isDirectory) {
+                        buildList {
+                            add(targetFile.absolutePath)
+                            targetFile.walkTopDown().take(200).forEach { node ->
+                                if (node.isFile) add(node.absolutePath)
+                            }
+                        }
+                    } else {
+                        listOf(targetFile.absolutePath)
+                    }
+                    scanPaths(pathsToScan)
+                }
+            }
+
+            val origParent = entry.originalParentId
+            val parentOk = origParent != null &&
+                byId[origParent]?.let { !it.inTrash && !it.inVault } == true
+            val finalParentId = if (parentOk) origParent else null
+
+            if (updatedId != entry.id) {
+                fileDao.deleteByIds(listOf(entry.id))
+                fileDao.upsert(
+                    entry.copy(
+                        id = updatedId,
+                        parentId = finalParentId,
+                        inVault = false,
+                        diskPath = restoredDiskPath,
+                        originalPath = restoredDiskPath ?: entry.originalPath,
+                        originalParentId = null,
+                        modifiedAt = System.currentTimeMillis()
+                    )
+                )
+            } else {
+                fileDao.update(
+                    entry.copy(
+                        parentId = finalParentId,
+                        inVault = false,
+                        diskPath = restoredDiskPath,
+                        originalPath = restoredDiskPath ?: entry.originalPath,
+                        originalParentId = null,
+                        modifiedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            if (entry.isFolder) {
+                restoreChildrenRecursive(entry.id, updatedId, oldDirPrefix, newDirPrefix)
+            }
+            restoredCount++
+        }
+        restoredCount
+    }
+
+    private fun resolveVaultRestoreTarget(entry: FileEntryEntity): File {
+        val rawOriginal = entry.originalPath
+        val trashDir = File(context.filesDir, "migestor_trash")
+        if (rawOriginal.isNotBlank() &&
+            !rawOriginal.contains("/Inicio") &&
+            !rawOriginal.contains("/Bóveda") &&
+            !isInsideVaultRoot(rawOriginal)
+        ) {
+            val candidate = runCatching { File(rawOriginal) }.getOrNull()
+            if (candidate != null && candidate.isAbsolute) {
+                val inTrash = runCatching {
+                    val trashCanon = trashDir.canonicalPath
+                    val candCanon = candidate.canonicalPath
+                    candCanon == trashCanon || candCanon.startsWith(trashCanon + File.separator)
+                }.getOrDefault(false)
+                if (!inTrash) {
+                    return candidate
+                }
+            }
+        }
+        return if (entry.id.startsWith("real_") && StoragePermissionHelper.hasAllFilesAccess(context)) {
+            File(File(StoragePermissionHelper.getPrimaryExternalStorageDir(), "Download/MiGestor"), entry.name)
+        } else {
+            File(storageRoot, "${entry.id}_${sanitizeFilename(entry.name)}")
+        }
+    }
+
+    private fun ensureUniqueDestination(candidate: File, source: File): File {
+        if (!candidate.exists()) return candidate
+        val same = runCatching { candidate.canonicalPath == source.canonicalPath }.getOrDefault(false)
+        if (same) return candidate
+        val parent = candidate.parentFile ?: return candidate
+        val dot = candidate.name.lastIndexOf('.')
+        val base = if (dot > 0 && !source.isDirectory) candidate.name.substring(0, dot) else candidate.name
+        val ext = if (dot > 0 && !source.isDirectory) candidate.name.substring(dot) else ""
+        var idx = 1
+        while (idx < 1000) {
+            val alt = File(parent, "${base} ($idx)$ext")
+            if (!alt.exists()) return alt
+            idx++
+        }
+        return File(parent, "${base}_${System.currentTimeMillis()}$ext")
+    }
+
+    private fun removeMediaStoreEntry(path: String) {
+        runCatching {
+            val uri = MediaStore.Files.getContentUri("external")
+            context.contentResolver.delete(
+                uri,
+                "${MediaStore.MediaColumns.DATA} = ?",
+                arrayOf(path)
+            )
         }
     }
 
@@ -2480,6 +2773,7 @@ class FileService(
         // 1. Include eligible real files already tracked in DB (app-private docs/notes/etc.)
         dbFiles.forEach { entry ->
             if (entry.isFolder || entry.inTrash || entry.inVault || entry.isHidden || entry.isDecoy) return@forEach
+            if (isInsideVaultRoot(entry.diskPath)) return@forEach
             if (entry.mimeType.equals("inode/directory", ignoreCase = true) ||
                 entry.mimeType.equals("vnd.android.document/directory", ignoreCase = true)
             ) {
@@ -2499,7 +2793,7 @@ class FileService(
             }
         }
 
-        // 2. Recursively scan all readable real storage folders (excluding hidden dot dirs & restricted Android/data, Android/obb)
+        // 2. Recursively scan all readable real storage folders (excluding hidden dot dirs, vault & restricted Android/data, Android/obb)
         if (rootDir.exists() && rootDir.isDirectory && rootDir.canRead()) {
             val rootCanonical = runCatching { rootDir.canonicalPath }.getOrElse { rootDir.absolutePath }
             val visitedDirs = HashSet<String>(128)
@@ -2510,12 +2804,14 @@ class FileService(
                 val (dir, depth) = stack.removeLast()
                 if (depth > 8) continue
                 val dirCanonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+                if (isInsideVaultRoot(dirCanonical)) continue
                 if (!visitedDirs.add(dirCanonical)) continue
 
                 val children = dir.listFiles() ?: continue
                 for (child in children) {
                     val name = child.name
                     if (name.startsWith(".")) continue
+                    if (isInsideVaultRoot(child.absolutePath)) continue
 
                     if (child.isDirectory) {
                         val rel = dirCanonical.removePrefix(rootCanonical).trimStart(File.separatorChar)

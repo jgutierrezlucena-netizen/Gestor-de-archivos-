@@ -99,6 +99,7 @@ import com.example.ui.components.SenderToolModal
 import com.example.ui.components.TextEditorModal
 import com.example.ui.components.TextInputDialog
 import com.example.ui.components.UpdateAvailableBanner
+import com.example.ui.components.VaultPinSetupDialog
 import com.example.ui.components.WifiTransferModal
 import com.example.services.DirectRadarMode
 import com.example.ui.screens.DirectRadarScreen
@@ -211,6 +212,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
     var importIntoVaultTarget by remember { mutableStateOf(false) }
     var pendingBackupPassword by remember { mutableStateOf<String?>(null) }
     var activeDialog by remember { mutableStateOf<ActiveDialog?>(null) }
+    var showVaultPinDialog by remember { mutableStateOf(false) }
 
     // Legacy Android 10- runtime storage permissions launcher
     val legacyStorageLauncher = rememberLauncherForActivityResult(
@@ -802,6 +804,8 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     hiddenFolders = hiddenFolders,
                                     currentVaultFolderId = uiState.vaultFolderId,
                                     clipboard = uiState.clipboard,
+                                    hasVaultPinConfigured = settings.hasCredentialConfigured && settings.protectVault,
+                                    onConfigurePinClick = { showVaultPinDialog = true },
                                     onNavigateVaultFolder = { viewModel.navigateVaultToFolderId(it) },
                                     onOpenVaultFolder = { viewModel.openVaultFolder(it) },
                                     onOpenHiddenFolderInExplorer = { folder ->
@@ -844,6 +848,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onRenameEntry = { activeDialog = ActiveDialog.RenameEntry(it) },
                                     onCopyIds = { viewModel.setClipboard(it, ClipboardMode.COPY) },
                                     onMoveIds = { activeDialog = ActiveDialog.DestinationMove(it, copyInstead = false) },
+                                    onRestoreFromVault = { entry -> viewModel.restoreFromVault(listOf(entry.id)) },
                                     onLockToggleFolder = { folder ->
                                         if (folder.isLocked) viewModel.unlockAndRemoveFolderLock(folder)
                                         else activeDialog = ActiveDialog.LockFolder(folder)
@@ -858,7 +863,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                         val singleName = if (ids.size == 1) allFiles.find { it.id == ids.first() }?.name else null
                                         activeDialog = ActiveDialog.DeleteEntries(ids, singleName)
                                     },
-                                    onLockVaultClick = { viewModel.selectTab(MainTab.INICIO) }
+                                    onLockVaultClick = { viewModel.lockVault() }
                                 )
                             }
 
@@ -914,6 +919,7 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
                                     onToggleBlockScreenshots = { viewModel.setBlockScreenshots(it) },
                                     onSelectTrashAutoPurge = { viewModel.setTrashAutoPurge(it) },
                                     onUpdateCredential = { secret, method -> viewModel.updateCredential(secret, method) },
+                                    onOpenVaultPinDialog = { showVaultPinDialog = true },
                                     onSetPanicCredential = { secret, method -> viewModel.setPanicCredential(secret, method) },
                                     onClearPanicCredential = { viewModel.clearPanicCredential() },
                                     onExportBackupClick = { activeDialog = ActiveDialog.ExportBackupPasswordPrompt },
@@ -977,6 +983,25 @@ private fun MiGestorRoot(viewModel: MiGestorViewModel) {
             onSubmitSecret = { viewModel.submitChallengeSecret(it) },
             onLaunchBiometric = { activity -> viewModel.launchChallengeBiometric(activity) },
             onDismiss = { viewModel.dismissChallenge() }
+        )
+    }
+
+    // Vault PIN Setup / Change / Disable Modal
+    if (showVaultPinDialog) {
+        VaultPinSetupDialog(
+            hasExistingCredential = settings.hasCredentialConfigured,
+            vaultProtectionEnabled = settings.protectVault,
+            currentMethod = settings.authMethod,
+            onVerifyCurrentSecret = { secret -> viewModel.verifyCurrentCredential(secret) },
+            onSavePin = { pin, method ->
+                viewModel.configureVaultPin(pin, method)
+                showVaultPinDialog = false
+            },
+            onDisableVaultPin = {
+                viewModel.disableVaultPin()
+                showVaultPinDialog = false
+            },
+            onDismiss = { showVaultPinDialog = false }
         )
     }
 

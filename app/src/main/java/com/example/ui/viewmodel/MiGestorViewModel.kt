@@ -376,6 +376,9 @@ class MiGestorViewModel(
                 openTabs = (it.openTabs + tab).distinct(),
                 selectedIds = emptySet(),
                 showRecentFilesScreen = false,
+                isVaultUnlocked = if (tab != MainTab.BOVEDA && settings.protectVault && settings.hasCredentialConfigured) false else it.isVaultUnlocked,
+                vaultFolderId = if (tab != MainTab.BOVEDA && settings.protectVault && settings.hasCredentialConfigured) null else it.vaultFolderId,
+                isDecoyMode = if (tab != MainTab.BOVEDA && settings.protectVault && settings.hasCredentialConfigured) false else it.isDecoyMode,
                 isTrashUnlocked = if (tab != MainTab.PAPELERA && settings.protectTrash && settings.hasCredentialConfigured) false else it.isTrashUnlocked
             )
         }
@@ -939,6 +942,7 @@ class MiGestorViewModel(
             if (encryptAsMgenc && !encryptionPassword.isNullOrBlank()) {
                 fileService.encryptFileToMgenc(saved.id, encryptionPassword)
             }
+            if (!target.inVault) refreshAllRecentFiles()
             refreshStorageStats()
             _uiState.update {
                 it.copy(
@@ -986,6 +990,10 @@ class MiGestorViewModel(
                         isDecoy = _uiState.value.isDecoyMode && inVault
                     ).isSuccess
                 ) ok++
+            }
+            if (!inVault) {
+                refreshCurrentExplorerDirectory()
+                refreshAllRecentFiles()
             }
             refreshStorageStats()
             _uiState.update {
@@ -1042,7 +1050,8 @@ class MiGestorViewModel(
                     fileService.moveEntries(clip.ids, targetParentId, targetInVault)
                     _uiState.update { it.copy(clipboard = null, statusMessage = "Elementos movidos") }
                 }
-                if (!targetInVault) refreshCurrentExplorerDirectory()
+                refreshCurrentExplorerDirectory()
+                refreshAllRecentFiles()
                 refreshStorageStats()
             } catch (e: Throwable) {
                 handleStorageOperationError(e, "No se pudo completar la operación")
@@ -1059,15 +1068,46 @@ class MiGestorViewModel(
             try {
                 if (copyInstead) {
                     fileService.copyEntries(ids, targetParentId, targetInVault)
-                    _uiState.update { it.copy(selectedIds = emptySet(), statusMessage = "Elementos copiados") }
+                    _uiState.update {
+                        it.copy(
+                            selectedIds = emptySet(),
+                            statusMessage = if (targetInVault) "Copiado a la Bóveda privada" else "Elementos copiados"
+                        )
+                    }
                 } else {
                     fileService.moveEntries(ids, targetParentId, targetInVault)
-                    _uiState.update { it.copy(selectedIds = emptySet(), statusMessage = "Elementos movidos") }
+                    _uiState.update {
+                        it.copy(
+                            selectedIds = emptySet(),
+                            statusMessage = if (targetInVault) "Movido y ocultado en la Bóveda privada" else "Elementos movidos"
+                        )
+                    }
                 }
-                if (!targetInVault) refreshCurrentExplorerDirectory()
+                refreshCurrentExplorerDirectory()
+                refreshAllRecentFiles()
                 refreshStorageStats()
             } catch (e: Throwable) {
                 handleStorageOperationError(e, "No se pudo mover o copiar los elementos")
+            }
+        }
+    }
+
+    fun restoreFromVault(ids: List<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val count = fileService.restoreFromVault(ids)
+                refreshCurrentExplorerDirectory()
+                refreshAllRecentFiles()
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        selectedIds = emptySet(),
+                        statusMessage = if (count == 1) "Restaurado fuera de la Bóveda" else "Restaurados $count elementos fuera de la Bóveda"
+                    )
+                }
+            } catch (e: Throwable) {
+                handleStorageOperationError(e, "No se pudo sacar de la Bóveda")
             }
         }
     }
@@ -1796,6 +1836,47 @@ class MiGestorViewModel(
         }
     }
 
+    suspend fun verifyCurrentCredential(secret: String): Boolean =
+        authService.verifyGlobalCredential(secret)
+
+    fun configureVaultPin(pin: String, method: AuthMethod) {
+        viewModelScope.launch {
+            authService.setGlobalCredential(pin, method)
+            authService.setProtectVault(true)
+            authService.resetLockout()
+            _uiState.update {
+                it.copy(
+                    statusMessage = "PIN de la Bóveda guardado (${method.labelEs})"
+                )
+            }
+        }
+    }
+
+    fun disableVaultPin() {
+        viewModelScope.launch {
+            authService.setProtectVault(false)
+            _uiState.update {
+                it.copy(
+                    isVaultUnlocked = true,
+                    statusMessage = "PIN de la Bóveda desactivado"
+                )
+            }
+        }
+    }
+
+    fun lockVault() {
+        _uiState.update {
+            it.copy(
+                isVaultUnlocked = false,
+                isDecoyMode = false,
+                vaultFolderId = null,
+                currentTab = MainTab.INICIO,
+                selectedIds = emptySet(),
+                statusMessage = "Bóveda cerrada y bloqueada"
+            )
+        }
+    }
+
     fun setPanicCredential(secret: String, method: AuthMethod) {
         viewModelScope.launch {
             if (authService.verifyGlobalCredential(secret)) {
@@ -2164,7 +2245,7 @@ class MiGestorViewModel(
         val byId = all.associateBy { it.id }
         val counts = FileCategory.entries.associateWith { 0 }.toMutableMap()
         all.forEach { item ->
-            if (item.isFolder || item.inTrash || item.inVault || item.isDecoy) return@forEach
+            if (item.isFolder || item.inTrash || item.inVault || item.isHidden || item.isDecoy) return@forEach
             var cur = item.parentId
             var blocked = false
             while (cur != null) {
@@ -2186,7 +2267,7 @@ class MiGestorViewModel(
     fun getFavoriteUnlockedItems(all: List<FileEntryEntity>): List<FileEntryEntity> {
         val byId = all.associateBy { it.id }
         return all.filter { item ->
-            if (!item.isFavorite || item.inTrash || item.inVault || item.isDecoy) return@filter false
+            if (!item.isFavorite || item.inTrash || item.inVault || item.isHidden || item.isDecoy) return@filter false
             var cur = item.parentId
             while (cur != null) {
                 val p = byId[cur] ?: break
@@ -2203,7 +2284,7 @@ class MiGestorViewModel(
 
     fun getCategoryStorageBreakdown(all: List<FileEntryEntity>): Map<FileCategory, Long> {
         val totals = FileCategory.entries.associateWith { 0L }.toMutableMap()
-        all.filter { !it.isFolder && !it.inTrash && !it.inVault && !it.isDecoy }.forEach { item ->
+        all.filter { !it.isFolder && !it.inTrash && !it.inVault && !it.isHidden && !it.isDecoy }.forEach { item ->
             val cat = FileCategory.entries.find { it.name == item.category } ?: FileCategory.OTHER
             totals[cat] = (totals[cat] ?: 0L) + item.sizeBytes.coerceAtLeast(1L)
         }
@@ -2211,7 +2292,7 @@ class MiGestorViewModel(
     }
 
     fun getAllArchiveFiles(all: List<FileEntryEntity>): List<FileEntryEntity> =
-        all.filter { !it.isFolder && !it.inTrash && !it.isDecoy && ArchiveService.isArchiveFilename(it.name) }
+        all.filter { !it.isFolder && !it.inTrash && !it.inVault && !it.isHidden && !it.isDecoy && ArchiveService.isArchiveFilename(it.name) }
             .sortedByDescending { it.modifiedAt }
 
     private fun sortEntries(
@@ -2260,10 +2341,17 @@ class MiGestorViewModel(
                 return false
             }
             val path = entry.diskPath
-            if (verifyOnDisk && !path.isNullOrBlank()) {
-                val diskFile = File(path)
-                if (!diskFile.exists() || diskFile.isDirectory || !diskFile.isFile) {
+            if (!path.isNullOrBlank()) {
+                if (path.contains("${File.separator}migestor_vault${File.separator}") ||
+                    path.endsWith("${File.separator}migestor_vault")
+                ) {
                     return false
+                }
+                if (verifyOnDisk) {
+                    val diskFile = File(path)
+                    if (!diskFile.exists() || diskFile.isDirectory || !diskFile.isFile) {
+                        return false
+                    }
                 }
             }
             return true

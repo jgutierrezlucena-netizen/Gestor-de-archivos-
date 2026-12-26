@@ -123,6 +123,7 @@ fun SettingsScreen(
     onToggleBlockScreenshots: (Boolean) -> Unit,
     onSelectTrashAutoPurge: (TrashAutoPurge) -> Unit,
     onUpdateCredential: (secret: String, method: AuthMethod) -> Unit,
+    onOpenVaultPinDialog: () -> Unit = {},
     onSetPanicCredential: (secret: String, method: AuthMethod) -> Unit,
     onClearPanicCredential: () -> Unit,
     onExportBackupClick: () -> Unit,
@@ -581,11 +582,35 @@ fun SettingsScreen(
                     subtitle = "Exige PIN o huella antes de abrir la Bóveda privada",
                     checked = settings.protectVault,
                     onCheckedChange = { enabled ->
-                        ensureCredentialBeforeEnabling(enabled) { onToggleProtectVault(enabled) }
+                        if (enabled && !settings.hasCredentialConfigured) {
+                            onOpenVaultPinDialog()
+                        } else {
+                            onToggleProtectVault(enabled)
+                        }
                     },
                     icon = Icons.Default.Lock,
                     testTag = "settings_protect_vault_switch"
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenVaultPinDialog,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_vault_pin_button")
+                ) {
+                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (settings.hasCredentialConfigured && settings.protectVault) {
+                            "Seguridad de la bóveda • Cambiar / Desactivar PIN"
+                        } else {
+                            "Seguridad de la bóveda • Configurar PIN"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(modifier = Modifier.height(10.dp))
 
                 SettingsToggleRow(

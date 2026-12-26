@@ -8,10 +8,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,12 +33,14 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RestorePage
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -65,6 +68,7 @@ import com.example.ui.theme.DarkAbyss
 import com.example.ui.theme.FolderAmber
 import com.example.ui.viewmodel.ClipboardState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VaultScreen(
     allFiles: List<FileEntryEntity>,
@@ -72,6 +76,8 @@ fun VaultScreen(
     hiddenFolders: List<FileEntryEntity>,
     currentVaultFolderId: String?,
     clipboard: ClipboardState?,
+    hasVaultPinConfigured: Boolean,
+    onConfigurePinClick: () -> Unit,
     onNavigateVaultFolder: (String?) -> Unit,
     onOpenVaultFolder: (FileEntryEntity) -> Unit,
     onOpenHiddenFolderInExplorer: (FileEntryEntity) -> Unit,
@@ -93,6 +99,7 @@ fun VaultScreen(
     onRenameEntry: (FileEntryEntity) -> Unit,
     onCopyIds: (List<String>) -> Unit,
     onMoveIds: (List<String>) -> Unit,
+    onRestoreFromVault: (FileEntryEntity) -> Unit,
     onLockToggleFolder: (FileEntryEntity) -> Unit,
     onHideToggleFolder: (FileEntryEntity) -> Unit,
     onCompressIds: (List<String>) -> Unit,
@@ -152,9 +159,7 @@ fun VaultScreen(
                     placeholder = previewPainter,
                     error = previewPainter,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 7.5f)
+                    modifier = Modifier.matchParentSize()
                 )
                 Box(
                     modifier = Modifier
@@ -163,15 +168,15 @@ fun VaultScreen(
                             Brush.horizontalGradient(
                                 colors = listOf(
                                     DarkAbyss.copy(alpha = 0.94f),
-                                    DarkAbyss.copy(alpha = 0.72f),
-                                    Color.Transparent
+                                    DarkAbyss.copy(alpha = 0.78f),
+                                    DarkAbyss.copy(alpha = 0.35f)
                                 )
                             )
                         )
                 )
                 Column(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
+                        .fillMaxWidth()
                         .padding(18.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -181,19 +186,48 @@ fun VaultScreen(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Archivos aislados, notas cifradas y carpetas ocultas.",
+                        text = if (hasVaultPinConfigured) {
+                            "PIN activo • Archivos aislados, notas cifradas y carpetas ocultas."
+                        } else {
+                            "Sin PIN configurado • Añade un PIN para bloquear el acceso."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.fillMaxWidth(0.75f)
+                        color = Color.White.copy(alpha = 0.88f)
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onLockVaultClick,
-                        modifier = Modifier.height(48.dp).testTag("vault_lock_button")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Cerrar bóveda", color = Color.White)
+                        OutlinedButton(
+                            onClick = onLockVaultClick,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("vault_lock_button")
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Cerrar bóveda", color = Color.White, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onConfigurePinClick,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("vault_configure_pin_button")
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (hasVaultPinConfigured) "Seguridad / Cambiar PIN" else "Configurar PIN",
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -357,6 +391,7 @@ fun VaultScreen(
                     onHideToggleClick = { onHideToggleFolder(entry) },
                     onZipClick = { onCompressIds(listOf(entry.id)) },
                     onExtractZipClick = { onExtractZip(entry) },
+                    onRestoreFromVaultClick = { onRestoreFromVault(entry) },
                     onDetailsClick = { onDetailsEntry(entry) },
                     onDeleteClick = { onDeleteIds(listOf(entry.id)) }
                 )

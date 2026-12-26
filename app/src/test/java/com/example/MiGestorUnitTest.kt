@@ -6,12 +6,15 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.AccentPalette
 import com.example.data.model.AuthMethod
 import com.example.data.model.ColorTag
+import com.example.data.model.FileCategory
+import com.example.data.model.FileEntryEntity
 import com.example.data.model.SecuritySettings
 import com.example.services.AuthService
 import com.example.services.CredentialVerifyResult
 import com.example.services.CryptoService
 import com.example.services.FileService
 import com.example.services.UpdateService
+import com.example.ui.viewmodel.MiGestorViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -166,7 +169,7 @@ class MiGestorUnitTest {
     fun `update semver comparison detects newer releases`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val updater = UpdateService(context)
-        assertEquals("v1.0.19", updater.currentVersion)
+        assertEquals("v1.0.20", updater.currentVersion)
         assertTrue(updater.isNewerVersion("1.0.10", "v1.0.11"))
         assertTrue(updater.isNewerVersion("v1.0.10", "v2.0.0"))
         assertFalse(updater.isNewerVersion("v1.0.10", "1.0.10"))
@@ -599,6 +602,100 @@ class MiGestorUnitTest {
             assertTrue(scanned.none { it.isFolder })
         } finally {
             root.deleteRecursively()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `moving file to vault hides it physically in migestor_vault with nomedia and restore brings it back`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val fileService = FileService(context, db.fileItemDao())
+        val originalDir = File(context.filesDir, "vault_test_src_${System.currentTimeMillis()}").apply { mkdirs() }
+        val originalFile = File(originalDir, "secreto.txt").apply {
+            writeText("Contenido privado 12345")
+        }
+        try {
+            val entry = FileEntryEntity(
+                id = "real_test_secret_001",
+                name = originalFile.name,
+                isFolder = false,
+                parentId = null,
+                inVault = false,
+                sizeBytes = originalFile.length(),
+                mimeType = "text/plain",
+                category = FileCategory.DOCUMENTS.name,
+                diskPath = originalFile.absolutePath,
+                originalPath = originalFile.absolutePath,
+                createdAt = 1000L,
+                modifiedAt = originalFile.lastModified()
+            )
+            db.fileItemDao().upsert(entry)
+
+            // Move to Vault
+            fileService.moveEntries(listOf(entry.id), targetParentId = null, targetInVault = true)
+
+            assertFalse("Original file must be removed from public location", originalFile.exists())
+            val noMedia = File(fileService.vaultRoot, ".nomedia")
+            assertTrue(".nomedia must exist in migestor_vault", noMedia.exists())
+
+            val vaulted = db.fileItemDao().getById(entry.id)!!
+            assertTrue(vaulted.inVault)
+            assertEquals(originalFile.absolutePath, vaulted.originalPath)
+            assertTrue(vaulted.diskPath!!.startsWith(fileService.vaultRoot.absolutePath))
+            assertTrue(File(vaulted.diskPath!!).exists())
+
+            // Excluded from recent scan & filterRecentRealFiles
+            val allAfterMove = db.fileItemDao().getAllNow()
+            assertTrue(MiGestorViewModel.filterRecentRealFiles(allAfterMove, verifyOnDisk = true).none { it.id == entry.id })
+            val scannedAfterMove = fileService.scanAllRecentRealFiles(allAfterMove, rootDir = originalDir)
+            assertTrue(scannedAfterMove.none { it.name == "secreto.txt" })
+
+            // Restore from Vault
+            val restoredCount = fileService.restoreFromVault(listOf(entry.id))
+            assertEquals(1, restoredCount)
+            assertTrue("Restored file must exist back at original path", originalFile.exists())
+            assertEquals("Contenido privado 12345", originalFile.readText())
+
+            val allAfterRestore = db.fileItemDao().getAllNow()
+            val restoredEntry = allAfterRestore.first { it.diskPath == originalFile.absolutePath }
+            assertFalse(restoredEntry.inVault)
+            assertEquals(originalFile.absolutePath, restoredEntry.diskPath)
+            assertTrue(MiGestorViewModel.filterRecentRealFiles(allAfterRestore, verifyOnDisk = true).any { it.id == restoredEntry.id })
+        } finally {
+            originalDir.deleteRecursively()
+            fileService.vaultRoot.listFiles()
+                ?.filter { it.name.contains("real_test_secret_001") }
+                ?.forEach { it.delete() }
+            db.close()
+        }
+    }
+
+    @Test
+    fun `vault PIN persists securely with hash and verifies current pin before change`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val auth = AuthService(context, db.folderLockDao())
+            auth.setGlobalCredential("4829", AuthMethod.PIN_4)
+            auth.setProtectVault(true)
+
+            val settings = auth.getCurrentSettings()
+            assertTrue(settings.hasCredentialConfigured)
+            assertTrue(settings.protectVault)
+            assertEquals(AuthMethod.PIN_4, settings.authMethod)
+            assertTrue(auth.verifyGlobalCredential("4829"))
+            assertFalse(auth.verifyGlobalCredential("0000"))
+
+            auth.setGlobalCredential("135790", AuthMethod.PIN_6)
+            assertFalse(auth.verifyGlobalCredential("4829"))
+            assertTrue(auth.verifyGlobalCredential("135790"))
+            assertEquals(AuthMethod.PIN_6, auth.getCurrentSettings().authMethod)
+        } finally {
             db.close()
         }
     }
